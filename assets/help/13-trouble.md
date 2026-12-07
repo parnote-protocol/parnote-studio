@@ -6,7 +6,7 @@
   when the engine itself has a problem.
 - **The Log pane** (View → Log) shows the window's recent messages.
   Select text there to copy it, or Copy all for all of them.
-- **`gui.log`** in the state directory (`~/.local/state/prospero`, see
+- **`gui.log`** in the state directory (`~/.local/state/parnote-studio`, see
   [Configuration](help:config)) keeps the same messages across runs.
   A window launched from a terminal, which goes on detached, writes its
   errors there too; `prospero -f` keeps it in the terminal instead.

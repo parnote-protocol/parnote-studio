@@ -2,11 +2,11 @@
 
 Prospero reads one INI file:
 
-- `$XDG_CONFIG_HOME/prospero/prospero.ini`, which defaults to
-  `~/.config/prospero/prospero.ini`;
+- `$XDG_CONFIG_HOME/parnote-studio/parnote-studio.ini`, which defaults to
+  `~/.config/parnote-studio/parnote-studio.ini`;
 - on Windows, home is `%HOME%`, else `%USERPROFILE%`, and
-  `%APPDATA%\prospero\prospero.ini` is used only while there is none
-  under home.
+  `%APPDATA%\parnote-studio\parnote-studio.ini` is used only while there
+  is none under home.
 
 `-c FILE` names another. Until a setting is first saved, there is no
 file, which is the same as an empty one: nothing is configured. The
@@ -43,8 +43,8 @@ Cancel stops the editor and keeps the file as it left it.
 
 The state directory holds the sessions, those in the Trash too, the
 window's layout (with the paths of the files open in Files) and
-`gui.log`: `$XDG_STATE_HOME/prospero`, else
-`~/.local/state/prospero`. On Windows `%LOCALAPPDATA%\prospero` is
+`gui.log`: `$XDG_STATE_HOME/parnote-studio`, else
+`~/.local/state/parnote-studio`. On Windows `%LOCALAPPDATA%\parnote-studio` is
 used while there is none under home. `--statedir DIR` names another,
 for a separate instance.
 
@@ -200,13 +200,15 @@ fails with a link to sign up for Copilot Free.
 
 ## The built-in model
 
-An endpoint of kind **builtin** is Gemma 4 E2B, a small model by Google
-(Apache 2.0) that Prospero's own window runs, on this computer's
-processor: no server, no account, nothing sent anywhere. The first-run
-card's Download sets it up; so does Add endpoint... with **builtin**,
-then Download on its page, which also shows where the file is. The file
-is 3.3 GB, from Hugging Face, kept in the state directory's `models`
-folder.
+An endpoint of kind **builtin** is an uncensored Gemma 4 E2B
+(`parnote-gemma-4-e2b-uncensored-q4_0.gguf`, Apache 2.0) that the Parnote
+Studio window runs on this computer's processor: no server, no account,
+no GPU, nothing sent anywhere. The first-run card's Download sets it up;
+so does Add endpoint... with **builtin**, then Download on its page,
+which also shows where the file is. The file is 3.4 GB, from Hugging
+Face, its SHA-256 checked, kept in the state directory's `models`
+folder. [AI models](help:parnote-models) compares it with the other
+ways to get a model.
 
 It suits trying Prospero out, not real work: it is slow, and a 2B
 model makes many more mistakes than a service's. It takes a processor

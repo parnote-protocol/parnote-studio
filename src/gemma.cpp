@@ -2321,7 +2321,12 @@ static GmLoaded gmload(GmPool *pool, Arena *perm, Arena scratch, Str file,
         l->postffn  = (f32 *)ggbind(&x, ggname(&t, i, "post_ffw_norm"), GG_F32, GM_WIDTH, 0, 0);
         l->postpl   = (f32 *)ggbind(&x, ggname(&t, i, "post_norm"), GG_F32, GM_WIDTH, 0, 0);
         l->qnorm    = (f32 *)ggbind(&x, ggname(&t, i, "attn_q_norm"), GG_F32, l->hd, 0, 0);
-        l->knorm    = (f32 *)ggbind(&x, ggname(&t, i, "attn_k_norm"), GG_F32, l->hd, 0, !own);
+        // A shared layer's own K and V (and K's norm) are never used: it
+        // reads the cache of the layer it shares. Files quantized from
+        // the full checkpoint keep them anyway; they are left unbound,
+        // as if absent, so that attention never writes over the cache.
+        l->knorm    = own ? (f32 *)ggbind(&x, ggname(&t, i, "attn_k_norm"), GG_F32,
+                                          l->hd, 0, 0) : 0;
         f32 *scalar = (f32 *)ggbind(&x, ggname(&t, i, "layer_output_scale"), GG_F32, 1, 0, 0);
         l->scalar   = scalar ? *scalar : 0;
 
@@ -2339,8 +2344,8 @@ static GmLoaded gmload(GmPool *pool, Arena *perm, Arena scratch, Str file,
             b32    optional;
         } mats[] = {
             {&l->q,      "attn_q",      qw,          GM_WIDTH,    0},
-            {&l->k,      "attn_k",      l->hd,       GM_WIDTH,    !own},
-            {&l->v,      "attn_v",      l->hd,       GM_WIDTH,    !own},
+            {&l->k,      "attn_k",      l->hd,       GM_WIDTH,    0},
+            {&l->v,      "attn_v",      l->hd,       GM_WIDTH,    0},
             {&l->o,      "attn_output", GM_WIDTH,    qw,          0},
             {&l->gate,   "ffn_gate",    ffn,         GM_WIDTH,    0},
             {&l->up,     "ffn_up",      ffn,         GM_WIDTH,    0},
@@ -2349,6 +2354,9 @@ static GmLoaded gmload(GmPool *pool, Arena *perm, Arena scratch, Str file,
             {&l->plproj, "proj",        GM_WIDTH,    GM_PERLAYER, 0},
         };
         for (i32 j = 0; j < countof(mats); j++) {
+            if (!own && (mats[j].m==&l->k || mats[j].m==&l->v)) {
+                continue;  // unused, as attn_k_norm above
+            }
             u8 *src = ggbind(&x, ggname(&t, i, mats[j].part), GG_Q4_0, mats[j].rows,
                              mats[j].cols, mats[j].optional);
             if (src) {

@@ -57,7 +57,11 @@ enum : i32 {
     BL_RUNNING,  // the model's thread's, until BL_FREE
 };
 
-static Str const blfile = "gemma-4-e2b-ad5ae441.gguf";
+// Parnote Studio's built-in model: an uncensored Q4_0 Gemma 4 E2B with
+// the same tensor types as the upstream file, plus the shared layers'
+// unused K and V, which gmload leaves unbound (gemma.cpp). The upstream
+// file still loads, named by PROSPERO_BUILTIN_MODEL.
+static Str const blfile = "parnote-gemma-4-e2b-uncensored-q4_0.gguf";
 
 struct BlCall {
     Region *mem;       // its own: freed by whoever ends the call
@@ -1007,14 +1011,17 @@ static void blgone(Gui *g)
 // The URL, size and hash can be another's for tests:
 // PROSPERO_TEST_BUILTIN_URL, _SIZE and _SHA256.
 
+// One constant, so that a move of the repository is a one-line edit.
+// It names the main branch, not a revision: the pinned SHA-256 below is
+// what makes the download exact, and a changed file fails its check.
 static Str const blurl =
-    "https://huggingface.co/wellons/gemma-4-E2B-it-qat-q4_0-refit-GGUF/resolve/"
-    "4bf900f6bf9617f9edf36aaf8b727eaec9fc5861/gemma-4-E2B-it-qat-q4_0-refit.gguf";
+    "https://huggingface.co/Parnote/parnote-gemma-4-e2b-uncensored-q4_0-gguf/"
+    "resolve/main/parnote-gemma-4-e2b-uncensored-q4_0.gguf";
 static Str const blsha =
-    "ad5ae441f8efc3f5588a9567ff6cc31d99e104f94815996fc2dae0ff6d06cf28";
+    "eac4014d84c7c032e00020ecbc9ec3b77dcafc391b91e486a71f428cf4d4fb6d";
 
 enum : i64 {
-    BL_SIZE  = 3349516256,
+    BL_SIZE  = 3360154208,
     BL_SLACK = (i64)64 << 20,  // disk space to spare beyond the file
 };
 
@@ -1527,7 +1534,7 @@ static void bldrawfetch(Gui *g, Arena a, b32 card)
     if (b->have) {
         if (!card) {
             Buf m(&a, 256);
-            print(&m, "Gemma 4 E2B is downloaded, at ");
+            print(&m, "The built-in model is downloaded, at ");
             print(&m, b->path);
             print(&m, ".");
             putbyte(&m, 0);
@@ -1553,7 +1560,7 @@ static void bldrawfetch(Gui *g, Arena a, b32 card)
         blsize(&m, size);
         print(&m, " GB)");
     } else {
-        print(&m, "Download Gemma 4 E2B (");
+        print(&m, "Download the built-in model (");
         blsize(&m, size);
         print(&m, " GB)");
     }
@@ -1562,7 +1569,7 @@ static void bldrawfetch(Gui *g, Arena a, b32 card)
         bldownload(g, a);
     }
     itemnamed(g, "builtin download");
-    itemtip("Download the built-in model from Hugging Face into Prospero's "
+    itemtip("Download the built-in model from Hugging Face into Parnote Studio's "
             "state directory, its SHA-256 checked, then add an endpoint for it");
 }
 
@@ -1573,10 +1580,11 @@ static void bldrawcard(Gui *g, Arena a)
     ImGui::Spacing();
     ImGui::Spacing();
     ImGui::PushStyleColor(ImGuiCol_Text, g->pal->dim);
-    ImGui::TextWrapped("Or try the built-in model, Gemma 4 E2B by Google "
-                       "(Apache 2.0): free and private, it runs on this "
-                       "computer, but it is slow, and far less capable than "
-                       "the models of a service. A 3.3 GB download.");
+    ImGui::TextWrapped("Or start with the built-in model, an uncensored Gemma 4 "
+                       "E2B (Apache 2.0): zero setup and no GPU, free and "
+                       "private, it runs on this computer's processor. It is "
+                       "slow, and far less capable than the models of a "
+                       "service. A 3.4 GB download.");
     ImGui::PopStyleColor();
     bldrawfetch(g, a, 1);
 }

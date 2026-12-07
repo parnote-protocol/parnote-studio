@@ -6350,14 +6350,18 @@ static void drawsetup(Gui *g, ImVec2 wpos, f32 winh, f32 width)
     Arena a    = g->frame;
     if (!g->setupdoc) {
         Str md = concat(&a, concat(&a,
-            "**Prospero needs a model to work with.**\n\n"
-            "Set up an endpoint, a server of models: llama.cpp or another "
-            "server on this computer, or a service such as OpenAI's or "
-            "Anthropic's API, ChatGPT or GitHub Copilot. Then start a "
-            "session with Session \xe2\x86\x92 New session... (<kbd>",
+            "**Parnote Studio needs a model to work with.** Pick one of "
+            "three ways:\n\n"
+            "- **Built-in model:** zero setup and no GPU, below.\n"
+            "- **API key:** OpenAI, Anthropic, DeepSeek or OpenRouter, with "
+            "the key kept outside the file as `env:NAME` or `file:PATH`.\n"
+            "- **Local llama.cpp:** a `llama-server` on this computer or your "
+            "network, such as `http://127.0.0.1:8080`; its models and "
+            "context size are read from it.\n\n"
+            "Then start a session with Session \xe2\x86\x92 New session... (<kbd>",
             g->mac ? Str("Cmd+N") : Str("Ctrl+N")),
-            "</kbd>). [First-time setup](help:start#first-time-setup), in "
-            "Help, says more.");
+            "</kbd>). [AI models](help:parnote-models) and "
+            "[First-time setup](help:start#first-time-setup), in Help, say more.");
         g->setupdoc = newdocview(&g->perm, g->os, g->vcache);
         docset(g->setupdoc, clone(&g->perm, md));
     }
@@ -6372,8 +6376,9 @@ static void drawsetup(Gui *g, ImVec2 wpos, f32 winh, f32 width)
         setupmodel(g);
     }
     itemnamed(g, "setup model");
-    itemtip("Add an endpoint in the settings: the API it speaks, then its "
-            "URL and key on its page");
+    itemtip("Add an endpoint in the settings: the API it speaks (openai for "
+            "llama.cpp, OpenAI, DeepSeek and OpenRouter), then its URL and key "
+            "on its page");
     // Its lines at x too, as a group keeps them
     ImGui::SetCursorScreenPos(v2(x, ImGui::GetCursorScreenPos().y));
     ImGui::BeginGroup();
@@ -7435,14 +7440,14 @@ static void drawstrip(Gui *g, Arena scratch)
     if (v->state==LIVE_RELAY && v->relaywin) {
         // The built-in model's session, whose window is closed
         Buf b(&a, 128);
-        print(&b, "until Prospero's window opens");
+        print(&b, "until the Parnote Studio window opens");
         if (v->relayuntil > nowms) {
             print(&b, ", for up to ");
             printsecs(&b, (v->relayuntil - nowms + 59999)/60000*60);
         }
         StripItem *it = stripadd(&st, finish(&b), "until the window opens");
         if (it) {
-            it->tip = "Prospero's window runs the built-in model. Its turn "
+            it->tip = "The Parnote Studio window runs the built-in model. Its turn "
                       "resumes once the window opens, or ends after the "
                       "endpoint's slow_retry_budget.";
         }
@@ -17738,7 +17743,7 @@ static void drawcfgadd(Gui *g, Arena scratch)
             "responses: OpenAI's Responses API",
             "chatgpt: ChatGPT, signed in to your account",
             "copilot: GitHub Copilot, signed in to your account",
-            "builtin: the built-in model, Gemma 4 E2B, on this computer",
+            "builtin: the built-in model, uncensored Gemma 4 E2B, on this computer",
         };
         static_assert(countof(kinds) == countof(epkinds), "a label for each kind");
         i32 k = g->addepkind>=0 && g->addepkind<(i32)countof(kinds) ? g->addepkind : 0;
@@ -17760,13 +17765,16 @@ static void drawcfgadd(Gui *g, Arena scratch)
         Str url = epkindurl(g->addepkind);
         ImGui::PushTextWrapPos(0);
         ImGui::TextDisabled("%s", cstr0(&a, g->addepkind==EP_BUILTIN ?
-            Str("No URL: Prospero's window runs it, slowly, and its file is "
-                "a 3.3 GB download") :
+            Str("No URL: the Parnote Studio window runs it on the processor, "
+                "slowly, and its file is a 3.4 GB download") :
             epsigned(g->addepkind) ?
             concat(&a, concat(&a, "URL ", url), ": then Sign in on its page, with "
                    "the account whose subscription it uses") :
             url.len ? concat(&a, "URL ", url) :
-            Str("URL http://localhost/, which you then set to the server's")));
+            Str("URL http://localhost/, which you then set to the server's: "
+                "http://127.0.0.1:8080 for a local llama-server, "
+                "https://api.deepseek.com or https://openrouter.ai/api for "
+                "those services")));
         ImGui::PopTextWrapPos();
     }
     if (rem) {

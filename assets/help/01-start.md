@@ -30,12 +30,13 @@ LiteLLM and others) and Anthropic's Messages API.
 Until an endpoint is set up, the empty transcript says so, and its Set
 up a model... button opens the Add endpoint dialog: step 2 below.
 
-It also offers the built-in model, Gemma 4 E2B by Google, for trying
-Prospero without a server or an account: Download fetches its file
-(3.3 GB) into Prospero's state directory, checks it, and adds an
-endpoint for it, `builtin`. Prospero's window runs it on this computer,
-so it is free and private, but slow, and far less capable than a
-service's models. Cancel keeps what came, to resume. See
+It also offers the built-in model, an uncensored Gemma 4 E2B, for
+trying Parnote Studio without a server, an account or a GPU: Download
+fetches its file (3.4 GB) into the state directory, checks it, and adds
+an endpoint for it, `builtin`. The Parnote Studio window runs it on this
+computer, so it is free and private, but slow, and far less capable
+than a service's models. Cancel keeps what came, to resume. See
+[AI models](help:parnote-models) and
 [The built-in model](help:config#the-built-in-model).
 
 Prospero starts with nothing configured, and writes no file until a
@@ -46,7 +47,7 @@ llama.cpp server on this machine as an example.
 1. Open the Settings pane: <kbd>Ctrl+,</kbd> (<kbd>Cmd+,</kbd> on macOS), or Settings... in
    the Session menu (on macOS, the Prospero menu too), or View →
    Settings. The line at its top says which file its edits go to,
-   usually `~/.config/prospero/prospero.ini` (see
+   usually `~/.config/parnote-studio/parnote-studio.ini` (see
    [Configuration](help:config)).
 2. Under Endpoints, use Add endpoint... for your server, and set its
    url. An API key is never written in the file: set `key` to
