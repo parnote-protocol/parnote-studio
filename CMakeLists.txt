@@ -98,13 +98,25 @@ add_custom_target(prospero_describe
     -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/GitDescribe.cmake
   BYPRODUCTS ${PROSPERO_GEN}/describe.h
   VERBATIM)
+# Parnote Studio's own embedded assets (cmake/EmbedParnote.cmake): the
+# parnote skill and the Parnote Help pages, as parallel name and file
+# lists, kept apart from upstream's #embed lists for painless merges.
+set(parnote_embed_names
+  "parnoteskillbytes|parnotehelpquickstart|parnotehelpmodels|parnotehelpsecurity")
+set(parnote_embed_files
+  ${PROJECT_SOURCE_DIR}/assets/skills/parnote/SKILL.md
+  ${PROJECT_SOURCE_DIR}/assets/help/parnote-quickstart.md
+  ${PROJECT_SOURCE_DIR}/assets/help/parnote-models.md
+  ${PROJECT_SOURCE_DIR}/assets/help/parnote-security.md)
+string(REPLACE ";" "|" parnote_embed_srcs "${parnote_embed_files}")
 add_custom_target(parnote_embed
   COMMAND ${CMAKE_COMMAND}
-    -DSRC=${PROJECT_SOURCE_DIR}/assets/skills/parnote/SKILL.md
+    -DNAMES=${parnote_embed_names}
+    -DSRCS=${parnote_embed_srcs}
     -DOUT=${PROSPERO_GEN}/parnote_embed.h
     -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedParnote.cmake
   BYPRODUCTS ${PROSPERO_GEN}/parnote_embed.h
-  DEPENDS ${PROJECT_SOURCE_DIR}/assets/skills/parnote/SKILL.md
+  DEPENDS ${parnote_embed_files}
   VERBATIM)
 target_include_directories(prospero_core_flags INTERFACE ${PROSPERO_GEN})
 add_dependencies(prospero_core_flags prospero_describe parnote_embed)

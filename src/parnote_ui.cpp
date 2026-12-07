@@ -190,45 +190,119 @@ static void parnote_http_record(Gui *g, Record r)
     }
 }
 
+// The top bar's Parnote controls, after the menus (drawmenubar): the
+// three workspaces as buttons, the one in use highlighted, each with its
+// Ctrl/Cmd+1 to +3 in its tip, then the dual-node pill. The pill only
+// reads what Telemetry last polled: it starts no request of its own
+// (parnote_poll_tick polls only while a Parnote pane is shown), and a
+// click on it shows Telemetry, which then polls.
+static void parnote_drawtopbar(Gui *g, Arena scratch)
+{
+    parnote_ui_ensure(g);
+    static i32 const modes[] = {PRESET_TAKER, PRESET_MAKER, PRESET_CONTRIBUTOR};
+    static char const * const tips[] = {
+        "swap quote preview beside dual-node Telemetry",
+        "maker book, spreads and oracle charts beside Telemetry",
+        "the coding workspace, with Telemetry in the right column",
+    };
+    static_assert(countof(tips) == countof(modes));
+
+    ImGui::Separator();
+    ImGui::PushID("parnotemodes");
+    for (i32 i = 0; i < countof(modes); i++) {
+        Arena t      = scratch;
+        Str   name   = presetnames[modes[i]];
+        b32   active = g->layout.name == name;
+        if (active) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+        } else {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
+        }
+        b32 pick = ImGui::SmallButton(name.cdata);
+        ImGui::PopStyleColor();
+        itemnamed(g, concat(&t, "mode ", name));
+        axselected(g, active);
+        char const *key = layoutkey(g, &t, modes[i]);
+        itemtip("%s workspace (%s): %s%s", name.cdata, key ? key : "", tips[i],
+                active ? ". In use." : ".");
+        if (pick) {
+            picklayoutnum(g, modes[i]);
+        }
+    }
+    ImGui::PopID();
+
+    ImGui::Separator();
+    i32 st  = parnote_pill_state(&g->parnote.telem, g->parnote.vis_telemetry);
+    u32 col = st==PARNOTE_PILL_SYNCED   ? g->pal->ok :
+              st==PARNOTE_PILL_DIVERGED ? g->pal->bad :
+              st==PARNOTE_PILL_DEGRADED || st==PARNOTE_PILL_WAITING ? g->pal->amber :
+              g->pal->dim;
+    ImGui::PushStyleColor(ImGuiCol_Text, col);
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
+    b32 open = ImGui::SmallButton(parnote_pill_labels[st]);
+    ImGui::PopStyleColor(2);
+    itemnamed(g, "parnote node pill");
+    itemtip("%s", st==PARNOTE_PILL_IDLE
+        ? "Dual-node Zephyr status. Idle: nothing polls until a Parnote pane "
+          "is open. Click to open Telemetry."
+        : st==PARNOTE_PILL_SYNCED
+        ? "Node A and Node B agree on height and top block hash. Click for Telemetry."
+        : st==PARNOTE_PILL_DIVERGED
+        ? "Node A and Node B disagree on height or top block hash. Click for Telemetry."
+        : st==PARNOTE_PILL_DEGRADED
+        ? "A node did not answer its last poll. Click for Telemetry."
+        : "Waiting for both nodes to answer. Click for Telemetry.");
+    if (open) {
+        setpane(g, PANE_TELEMETRY, 1);
+        g->parnote.next_poll = 0;
+    }
+}
+
+// A dimmed line for a pane or table that has nothing to show yet.
+static void parnote_empty(char const *text)
+{
+    ImGui::Spacing();
+    ImGui::TextDisabled("%s", text);
+    ImGui::Spacing();
+}
+
 static void drawparnote_telemetry(Gui *g)
 {
     parnote_ui_ensure(g);
     ParnoteTelemetry *t = &g->parnote.telem;
 
+    ImGui::TextDisabled("Read-only: two Zephyr nodes and the mirror, compared block by block.");
+    ImGui::Spacing();
     if (ImGui::Button("Refresh##Telem")) {
         g->parnote.next_poll = 0;
     }
+    itemtip("Poll both nodes and the mirror now");
     ImGui::SameLine();
-    if (t->node_a.ok && t->node_b.ok) {
-        if (parnote_nodes_synced(t)) {
-            ImGui::PushStyleColor(ImGuiCol_Text, g->pal->ok);
-            ImGui::TextUnformatted("SYNCED");
-            ImGui::PopStyleColor();
-        } else {
-            ImGui::PushStyleColor(ImGuiCol_Text, g->pal->bad);
-            ImGui::TextUnformatted("DIVERGED");
-            ImGui::PopStyleColor();
-        }
-    } else {
-        ImGui::PushStyleColor(ImGuiCol_Text, g->pal->amber);
-        ImGui::TextUnformatted("WAITING");
-        ImGui::PopStyleColor();
-    }
+    i32 st  = parnote_pill_state(t, 1);
+    u32 col = st==PARNOTE_PILL_SYNCED   ? g->pal->ok :
+              st==PARNOTE_PILL_DIVERGED ? g->pal->bad : g->pal->amber;
+    ImGui::PushStyleColor(ImGuiCol_Text, col);
+    ImGui::TextUnformatted(st==PARNOTE_PILL_SYNCED   ? "SYNCED" :
+                           st==PARNOTE_PILL_DIVERGED ? "DIVERGED" :
+                           st==PARNOTE_PILL_DEGRADED ? "DEGRADED" : "WAITING");
+    ImGui::PopStyleColor();
 
+    ImGui::Spacing();
     ImGui::Separator();
+    ImGui::Spacing();
     if (ImGui::BeginTable("##TelemNodes", 4,
                           ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
                           ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("Endpoint");
         ImGui::TableSetupColumn("Status");
         ImGui::TableSetupColumn("Height");
-        ImGui::TableSetupColumn("Top Hash / Detail");
+        ImGui::TableSetupColumn("Top block hash / detail");
         ImGui::TableHeadersRow();
 
         ImGui::TableNextRow();
         ImGui::TableNextColumn(); ImGui::TextUnformatted("Node A");
         ImGui::TableNextColumn();
-        ImGui::TextUnformatted(t->node_a.ok ? "OK" : (t->node_a.err[0] ? t->node_a.err : "Pending"));
+        ImGui::TextUnformatted(t->node_a.ok ? "OK" : (t->node_a.err[0] ? t->node_a.err : "Waiting..."));
         ImGui::TableNextColumn();
         if (t->node_a.ok) ImGui::Text("%lld", (long long)t->node_a.height);
         else ImGui::TextUnformatted("-");
@@ -238,7 +312,7 @@ static void drawparnote_telemetry(Gui *g)
         ImGui::TableNextRow();
         ImGui::TableNextColumn(); ImGui::TextUnformatted("Node B");
         ImGui::TableNextColumn();
-        ImGui::TextUnformatted(t->node_b.ok ? "OK" : (t->node_b.err[0] ? t->node_b.err : "Pending"));
+        ImGui::TextUnformatted(t->node_b.ok ? "OK" : (t->node_b.err[0] ? t->node_b.err : "Waiting..."));
         ImGui::TableNextColumn();
         if (t->node_b.ok) ImGui::Text("%lld", (long long)t->node_b.height);
         else ImGui::TextUnformatted("-");
@@ -248,7 +322,7 @@ static void drawparnote_telemetry(Gui *g)
         ImGui::TableNextRow();
         ImGui::TableNextColumn(); ImGui::TextUnformatted("Mirror");
         ImGui::TableNextColumn();
-        ImGui::TextUnformatted(t->mirror.ok ? "HEALTHY" : (t->mirror.err[0] ? t->mirror.err : "Pending"));
+        ImGui::TextUnformatted(t->mirror.ok ? "HEALTHY" : (t->mirror.err[0] ? t->mirror.err : "Waiting..."));
         ImGui::TableNextColumn();
         if (t->mirror.height > 0) ImGui::Text("%lld", (long long)t->mirror.height);
         else ImGui::TextUnformatted("-");
@@ -259,8 +333,13 @@ static void drawparnote_telemetry(Gui *g)
     }
 
     ImGui::Spacing();
-    parnote_plot_heights("Node A vs Node B Heights##TelemPlot",
-                         t->ts, t->a_height, t->b_height, t->count);
+    if (t->count) {
+        parnote_plot_heights("Node A vs Node B Heights##TelemPlot",
+                             t->ts, t->a_height, t->b_height, t->count);
+    } else {
+        parnote_empty("No height samples yet: the chart fills in after the first "
+                      "successful poll.");
+    }
 }
 
 static void drawparnote_maker(Gui *g)
@@ -268,12 +347,16 @@ static void drawparnote_maker(Gui *g)
     parnote_ui_ensure(g);
     ParnoteMakerState *m = &g->parnote.maker;
 
+    ImGui::TextDisabled("Read-only: the maker's announced pairs, indicative "
+                        "spreads and oracle.");
+    ImGui::Spacing();
     if (ImGui::Button("Refresh##Maker")) {
         g->parnote.next_poll = 0;
     }
+    itemtip("Fetch the maker announcement and indicative quotes now");
     ImGui::SameLine();
     if (m->ok) {
-        ImGui::Text("Maker: %s  |  Spot: %.4f  |  MA: %.4f  |  RR: %.1f%%",
+        ImGui::Text("Maker %s   Spot %.4f   MA %.4f   Reserve ratio %.1f%%",
                     m->maker_id[0] ? m->maker_id : "(devnet)",
                     m->spot, m->ma, m->rr_pct);
     } else if (m->err[0]) {
@@ -281,11 +364,16 @@ static void drawparnote_maker(Gui *g)
         ImGui::Text("Error: %s", m->err);
         ImGui::PopStyleColor();
     } else {
-        ImGui::TextDisabled("Waiting for maker announcement and indicative quotes...");
+        ImGui::TextDisabled("Waiting for the maker announcement and indicative quotes...");
     }
 
+    ImGui::Spacing();
     ImGui::Separator();
-    if (ImGui::BeginTable("##MakerPairs", 7,
+    ImGui::Spacing();
+    if (!m->npairs) {
+        parnote_empty(m->err[0] ? "No pairs: the maker did not answer. Refresh to try again."
+                                : "No pairs announced yet.");
+    } else if (ImGui::BeginTable("##MakerPairs", 7,
                           ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
                           ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("Pair");
@@ -312,6 +400,11 @@ static void drawparnote_maker(Gui *g)
     }
 
     ImGui::Spacing();
+    if (!m->hist_count) {
+        parnote_empty("No quote history yet: the spread and oracle charts fill in "
+                      "after the first indicative quote.");
+        return;
+    }
     parnote_plot_spreads("Indicative Spreads (bps)##MakerSpreads",
                          m->ts, m->bid_hist, m->ask_hist, m->hist_count);
     ImGui::Spacing();
@@ -324,9 +417,13 @@ static void drawparnote_swap(Gui *g)
     parnote_ui_ensure(g);
     ParnoteMakerState *m = &g->parnote.maker;
 
-    ImGui::TextDisabled("Read-only quote preview (Milestone 1: zero signing or key handling).");
+    ImGui::TextDisabled("Read-only quote preview: nothing is signed and no key is held.");
+    ImGui::Spacing();
     ImGui::Separator();
+    ImGui::Spacing();
 
+    f32 field = 220 * g->scale;
+    ImGui::SetNextItemWidth(field);
     ImGui::Combo("Pair", &g->parnote.swap_pair, parnote_swap_labels,
                  countof(parnote_swap_labels));
     i32 dir = g->parnote.swap_sell_sol ? 0 : 1;
@@ -337,13 +434,18 @@ static void drawparnote_swap(Gui *g)
     if (ImGui::RadioButton("Buy SOL", dir == 1)) {
         g->parnote.swap_sell_sol = 0;
     }
-    ImGui::InputText("Amount", g->parnote.swap_amount, sizeof(g->parnote.swap_amount));
+    ImGui::SetNextItemWidth(field);
+    ImGui::InputText("Amount", g->parnote.swap_amount, sizeof(g->parnote.swap_amount),
+                     ImGuiInputTextFlags_CharsDecimal);
+    itemtip("What you give: SOL when selling SOL, the paired asset when buying SOL");
 
     Float amt = parsefloat(parnote_cstr(g->parnote.swap_amount));
     ParnoteSwapPreview pv = parnote_compute_swap_preview(
         m, g->parnote.swap_pair, g->parnote.swap_sell_sol, amt.ok ? amt.val : 0.0);
 
+    ImGui::Spacing();
     ImGui::Separator();
+    ImGui::Spacing();
     if (pv.valid) {
         char const *in_sym  = g->parnote.swap_sell_sol ? "SOL" : parnote_swap_assets[g->parnote.swap_pair];
         char const *out_sym = g->parnote.swap_sell_sol ? parnote_swap_assets[g->parnote.swap_pair] : "SOL";
@@ -354,6 +456,8 @@ static void drawparnote_swap(Gui *g)
     } else if (!amt.ok || amt.val <= 0.0) {
         ImGui::TextDisabled("Enter a positive amount to preview an indicative quote.");
     } else {
-        ImGui::TextDisabled("Waiting for indicative maker quote to compute preview...");
+        ImGui::TextDisabled(m->err[0] ? "No quote: the maker did not answer. Open Maker "
+                                        "to see why, or wait for the next poll."
+                                      : "Waiting for an indicative maker quote...");
     }
 }

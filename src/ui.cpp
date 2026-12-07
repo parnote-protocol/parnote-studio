@@ -20083,6 +20083,9 @@ static void drawmenubar(Gui *g)
         ImGui::EndMenu();
     }
 
+    // Parnote Studio: workspace modes and the node pill (parnote_ui.cpp)
+    parnote_drawtopbar(g, a);
+
     // The latest error at the right, and the empty stretch before it,
     // where the checklist moves the mouse out of the way
     Str msg = g->engineerr.len ? g->engineerr : g->lasterr;

@@ -29,6 +29,24 @@ static void test_parnote(Test *t)
         parnote_push_heights(&tm, 10.0);
         expect(t, "parnote.heights.count", istr(a, tm.count), "1");
 
+        // The top bar's pill: idle unless polling, then by the nodes
+        expect(t, "parnote.pill.idle",
+               parnote_cstr(parnote_pill_labels[parnote_pill_state(&tm, 0)]), "ZPH: IDLE");
+        expect(t, "parnote.pill.diverged",
+               parnote_cstr(parnote_pill_labels[parnote_pill_state(&tm, 1)]), "ZPH: DIVERGED");
+        ParnoteTelemetry fresh = {};
+        expect(t, "parnote.pill.waiting",
+               parnote_cstr(parnote_pill_labels[parnote_pill_state(&fresh, 1)]), "ZPH: WAITING");
+        parnote_copy_cstr(fresh.node_b.err, sizeof(fresh.node_b.err), "connect failed");
+        expect(t, "parnote.pill.degraded",
+               parnote_cstr(parnote_pill_labels[parnote_pill_state(&fresh, 1)]), "ZPH: DEGRADED");
+        parnote_parse_getinfo(
+            *a, R"({"height":12346,"top_block_hash":"bbbb2222"})", &tm.node_b);
+        parnote_parse_getinfo(
+            *a, R"({"height":12346,"top_block_hash":"bbbb2222"})", &tm.node_a);
+        expect(t, "parnote.pill.synced",
+               parnote_cstr(parnote_pill_labels[parnote_pill_state(&tm, 1)]), "ZPH: SYNCED");
+
         b32 ok_m = parnote_parse_mirror_health(
             *a, R"({"status":"ok","height":12345})", &tm.mirror);
         expect(t, "parnote.mirror.ok", istr(a, ok_m && tm.mirror.ok), "1");

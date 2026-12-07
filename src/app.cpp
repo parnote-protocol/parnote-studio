@@ -13473,6 +13473,7 @@ static void drawparnote_telemetry(Gui *);
 static void drawparnote_maker(Gui *);
 static void drawparnote_swap(Gui *);
 static void parnote_poll_tick(Gui *);
+static void parnote_drawtopbar(Gui *, Arena);
 
 #include "parnote_plot.h"
 #include "ime.cpp"

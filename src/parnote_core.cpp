@@ -158,6 +158,37 @@ static b32 parnote_nodes_synced(ParnoteTelemetry const *t)
     return 1;
 }
 
+// The top bar's dual-node pill (parnote_drawtopbar). IDLE while no
+// Telemetry pane polls, so the pill alone never starts a request;
+// WAITING until both nodes answer; DEGRADED when either failed.
+enum : i32 {
+    PARNOTE_PILL_IDLE,
+    PARNOTE_PILL_WAITING,
+    PARNOTE_PILL_SYNCED,
+    PARNOTE_PILL_DIVERGED,
+    PARNOTE_PILL_DEGRADED,
+    PARNOTE_PILL_COUNT,
+};
+
+static char const * const parnote_pill_labels[] = {
+    "ZPH: IDLE", "ZPH: WAITING", "ZPH: SYNCED", "ZPH: DIVERGED", "ZPH: DEGRADED",
+};
+static_assert(countof(parnote_pill_labels) == PARNOTE_PILL_COUNT);
+
+static i32 parnote_pill_state(ParnoteTelemetry const *t, b32 polling)
+{
+    if (!t || !polling) {
+        return PARNOTE_PILL_IDLE;
+    }
+    if (t->node_a.ok && t->node_b.ok) {
+        return parnote_nodes_synced(t) ? PARNOTE_PILL_SYNCED : PARNOTE_PILL_DIVERGED;
+    }
+    if ((!t->node_a.ok && t->node_a.err[0]) || (!t->node_b.ok && t->node_b.err[0])) {
+        return PARNOTE_PILL_DEGRADED;
+    }
+    return PARNOTE_PILL_WAITING;
+}
+
 static void parnote_push_heights(ParnoteTelemetry *t, f64 sec)
 {
     if (!t || (!t->node_a.ok && !t->node_b.ok)) {

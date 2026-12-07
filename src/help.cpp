@@ -87,7 +87,23 @@ static u8 const helpskillbytes[] = {
 #  pragma clang diagnostic pop
 #endif
 
+// Parnote Studio's own pages (assets/help/parnote-*.md), embedded by
+// cmake/EmbedParnote.cmake into parnote_embed.h and listed first, so a
+// first run opens on the quick start. A build without the header gets
+// a stub of each, titled as the real one.
+#ifndef PARNOTE_EMBED
+static u8 const parnotehelpquickstart[] = "# Parnote Studio quick start\n";
+static u8 const parnotehelpmodels[]     = "# AI models in Parnote Studio\n";
+static u8 const parnotehelpsecurity[]   = "# Parnote security model\n";
+#  define PARNOTE_HELP_LEN(a) (countof(a) - 1)
+#else
+#  define PARNOTE_HELP_LEN(a) countof(a)
+#endif
+
 enum : i32 {
+    HELP_PARNOTE_QUICKSTART,
+    HELP_PARNOTE_MODELS,
+    HELP_PARNOTE_SECURITY,
     HELP_START,
     HELP_SESSIONS,
     HELP_PERMISSIONS,
@@ -105,6 +121,7 @@ enum : i32 {
 };
 
 static Str helpnames[] = {
+    "parnote-quickstart", "parnote-models", "parnote-security",
     "start", "sessions", "permissions", "plan", "instructions", "jobs",
     "hosts", "desktop", "mcp", "web", "config", "keys", "trouble",
 };
@@ -114,6 +131,12 @@ static_assert(countof(helpnames) == HELP_COUNT);
 static Str helptext(i32 i)
 {
     switch (i) {
+    case HELP_PARNOTE_QUICKSTART:
+        return {(u8 *)parnotehelpquickstart, PARNOTE_HELP_LEN(parnotehelpquickstart)};
+    case HELP_PARNOTE_MODELS:
+        return {(u8 *)parnotehelpmodels, PARNOTE_HELP_LEN(parnotehelpmodels)};
+    case HELP_PARNOTE_SECURITY:
+        return {(u8 *)parnotehelpsecurity, PARNOTE_HELP_LEN(parnotehelpsecurity)};
     case HELP_START:        return {(u8 *)help01, countof(help01)};
     case HELP_SESSIONS:     return {(u8 *)help02, countof(help02)};
     case HELP_PERMISSIONS:  return {(u8 *)help03, countof(help03)};
