@@ -3935,7 +3935,7 @@ static Str os_scratchdir(Os *, Arena *a)
         *a = save;
         return {};
     }
-    Str   dir     = concat(a, tmp, "\\prospero");
+    Str   dir     = concat(a, tmp, "\\parnote-studio");
     Arena scratch = *a;
     c16  *p       = widepath(&scratch, dir).data;
     i32   attr    = CreateDirectoryW(p, 0) ? 0 : GetFileAttributesW(p);

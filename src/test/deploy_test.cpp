@@ -159,12 +159,15 @@ static void test_deploy(Test *t)
                concat(&a, concat(&a, "prospero-desktop-", v), "-linux-x86_64"));
 
         Slice<Str> h = deskhelpers(&a, "/home/u/.prospero/engine-0-1.2.3-linux-aarch64");
-        expect(t, "deploy.helpers.sh", istr(&a, h.len==2 &&
+        expect(t, "deploy.helpers.sh", istr(&a, h.len==3 &&
                h[0]=="/home/u/.prospero/desktop-0-1.2.3-linux-aarch64" &&
-               h[1]=="/home/u/.prospero/prospero-desktop"), "1");
+               h[1]=="/home/u/.prospero/parnote-studio-desktop" &&
+               h[2]=="/home/u/.prospero/prospero-desktop"), "1");
         h = deskhelpers(&a, "/opt/prospero/prospero");
         expect(t, "deploy.helpers.build",
-               istr(&a, h.len==1 && h[0]=="/opt/prospero/prospero-desktop"), "1");
+               istr(&a, h.len==2 &&
+                        h[0]=="/opt/prospero/parnote-studio-desktop" &&
+                        h[1]=="/opt/prospero/prospero-desktop"), "1");
     }
 
     // Records, by destination

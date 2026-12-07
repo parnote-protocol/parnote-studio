@@ -564,10 +564,10 @@ static Str defaultstate(Os *os, Arena *a)
 {
     Str base = os_getenv(os, a, "XDG_STATE_HOME");
     if (base.len) {
-        return join(a, base, "prospero");
+        return join(a, base, "parnote-studio");
     }
-    return homeorold(os, a, userhome(os, a), ".local/state/prospero",
-                     "LOCALAPPDATA", "prospero", STAT_DIR);
+    return homeorold(os, a, userhome(os, a), ".local/state/parnote-studio",
+                     "LOCALAPPDATA", "parnote-studio", STAT_DIR);
 }
 
 // The configuration, its diagnostics reported on standard error: an

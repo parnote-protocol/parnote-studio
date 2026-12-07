@@ -15,7 +15,7 @@ include(CheckCXXCompilerFlag)
 include(CheckLinkerFlag)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
-set(PROSPERO_NAME prospero CACHE STRING "Executable name")
+set(PROSPERO_NAME parnote-studio CACHE STRING "Executable name")
 option(PROSPERO_GUI "Build the GUI (OFF: the headless engine only)" ON)
 option(PROSPERO_DEVTOOLS "The GUI's developer tools, the Metrics pane (always in Debug builds)" OFF)
 option(PROSPERO_STATIC "Link fully statically (Linux: deployed engines)" OFF)
@@ -40,9 +40,9 @@ set(PROSPERO_ENGINES_ZIP "" CACHE FILEPATH
 # The cached value may name variables, as ${PROJECT_VERSION}, expanded here
 string(CONFIGURE "${PROSPERO_ENGINES_ZIP}" PROSPERO_ENGINES_ZIP)
 if(PROSPERO_EDITION STREQUAL "community")
-  set(prospero_display_name "Prospero Community Edition")
+  set(prospero_display_name "Parnote Studio")
 elseif(PROSPERO_EDITION STREQUAL "itch")
-  set(prospero_display_name "Prospero")
+  set(prospero_display_name "Parnote Studio")
   if(NOT PROSPERO_GUI)
     message(FATAL_ERROR "the itch edition is a GUI build")
   endif()
@@ -71,6 +71,7 @@ target_compile_options(prospero_core_flags INTERFACE
   -fno-exceptions -fno-rtti -fno-threadsafe-statics
   -Wall -Wextra -Wconversion -Wno-sign-conversion
   -Wno-unused-parameter -Wno-unused-function
+  "$<$<CXX_COMPILER_ID:Clang,AppleClang>:-Wno-c++11-narrowing;-Wno-c23-extensions>"
 )
 # GCC 16.2's interprocedural bit propagation took jumpfill's line, passed
 # as line>0 ? line : 1 (a MAX_EXPR), for the constant 1 in every bit, so
@@ -97,8 +98,16 @@ add_custom_target(prospero_describe
     -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/GitDescribe.cmake
   BYPRODUCTS ${PROSPERO_GEN}/describe.h
   VERBATIM)
+add_custom_target(parnote_embed
+  COMMAND ${CMAKE_COMMAND}
+    -DSRC=${PROJECT_SOURCE_DIR}/assets/skills/parnote/SKILL.md
+    -DOUT=${PROSPERO_GEN}/parnote_embed.h
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedParnote.cmake
+  BYPRODUCTS ${PROSPERO_GEN}/parnote_embed.h
+  DEPENDS ${PROJECT_SOURCE_DIR}/assets/skills/parnote/SKILL.md
+  VERBATIM)
 target_include_directories(prospero_core_flags INTERFACE ${PROSPERO_GEN})
-add_dependencies(prospero_core_flags prospero_describe)
+add_dependencies(prospero_core_flags prospero_describe parnote_embed)
 
 # Debug builds trap on undefined behavior, which includes failed asserts,
 # and optimize the core a little (-Og), for speed nearer Release's on
@@ -172,6 +181,7 @@ file(GLOB prospero_hooks CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/assets/terminal
 set_property(SOURCE src/main_posix.cpp src/main_win32.cpp src/main_test.cpp
   APPEND PROPERTY OBJECT_DEPENDS ${prospero_help} ${prospero_hooks}
   ${PROJECT_SOURCE_DIR}/assets/skills/prospero/SKILL.md
+  ${PROJECT_SOURCE_DIR}/assets/skills/parnote/SKILL.md
   ${PROJECT_SOURCE_DIR}/assets/greeting.md
   ${PROJECT_SOURCE_DIR}/assets/prospero.ini
   ${PROJECT_SOURCE_DIR}/assets/themes/gruvbox.ini
@@ -181,7 +191,8 @@ set_property(SOURCE src/main_posix.cpp src/main_win32.cpp src/main_test.cpp
   ${PROJECT_SOURCE_DIR}/assets/NotoSansSymbols2-subset.ttf
   ${PROJECT_SOURCE_DIR}/assets/NotoSansMath-subset.ttf
   ${PROJECT_SOURCE_DIR}/assets/codicon.ttf
-  ${PROJECT_SOURCE_DIR}/assets/prospero.png)
+  ${PROJECT_SOURCE_DIR}/assets/prospero.png
+  ${PROJECT_SOURCE_DIR}/assets/parnote.png)
 
 # Every program with the core decodes images (src/wuffs.c)
 include(FetchWuffs)
@@ -348,16 +359,16 @@ if(APPLE)
   # app: com.nullprogram.prospero only for a signed build, by default.
   # The desktop helper's is this plus ".desktop".
   set(PROSPERO_BUNDLE_ID "" CACHE STRING
-      "macOS bundle identifier (empty: com.nullprogram.prospero when signed, else .dev)")
+      "macOS bundle identifier (empty: io.parnote.studio when signed, else .dev)")
   if(PROSPERO_BUNDLE_ID)
     set(prospero_bundle_id ${PROSPERO_BUNDLE_ID})
   elseif(PROSPERO_SIGN_IDENTITY)
-    set(prospero_bundle_id com.nullprogram.prospero)
+    set(prospero_bundle_id io.parnote.studio)
   else()
-    set(prospero_bundle_id com.nullprogram.prospero.dev)
+    set(prospero_bundle_id io.parnote.studio.dev)
   endif()
   set(prospero_desktop_id ${prospero_bundle_id}.desktop)
-  if(NOT PROSPERO_SIGN_IDENTITY AND prospero_bundle_id STREQUAL "com.nullprogram.prospero")
+  if(NOT PROSPERO_SIGN_IDENTITY AND prospero_bundle_id STREQUAL "io.parnote.studio")
     message(WARNING "an ad-hoc build with the real app's bundle identifier "
                     "can claim, and spoil, its privacy grants")
   endif()

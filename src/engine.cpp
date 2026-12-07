@@ -9442,6 +9442,7 @@ static Slice<Str> deskhelpers(Arena *a, Str exe)
         Str name = concat(a, "desktop-", cuthead(base, 7));
         r = push(a, r, join(a, dir, name));
     }
+    r = push(a, r, join(a, dir, "parnote-studio-desktop"));
     r = push(a, r, join(a, dir, "prospero-desktop"));
     return r;
 }
@@ -9470,7 +9471,7 @@ static Slice<Str> deskhelper(Engine *e, Arena *a)
         return r;
     }
     Slice<Str> paths = deskhelpers(a, e->te.exe);
-    iz         n     = !PROSPERO_DESKTOP ? paths.len : HOST_WINDOWS ? 0 : paths.len-1;
+    iz         n     = !PROSPERO_DESKTOP ? paths.len : HOST_WINDOWS ? 0 : paths.len-2;
     for (iz i = 0; i < n; i++) {
         if (os_stat(e->os, *a, paths[i]).type == STAT_FILE) {
             return push(a, r, paths[i]);
@@ -12196,6 +12197,13 @@ static Skills sessskills(Session *s, Arena *a)
         r.list = push(a, r.list, helpskill(a));
         sort(r.list.data, r.list.len, skillless, *a);
     }
+    if (!s->projinstr && !skillbyname(r.list, "parnote")) {
+        Skill pk = parnoteskill(a);
+        if (pk.name.len) {
+            r.list = push(a, r.list, pk);
+            sort(r.list.data, r.list.len, skillless, *a);
+        }
+    }
     if (s->e->cfg->thin && !s->projinstr) {
         // Below its own, those the computer it relays to shares
         Slice<Skill> far = relayskills(s->e, s, a);
@@ -12255,7 +12263,7 @@ static Slice<Skill> skillshared(Config *c, Arena *a, Slice<Skill> list, b32 link
     for (iz i = 0; all && i < list.len; i++) {
         Skill k = list[i];
         b32   named = all==1 || skillnamed(*a, share, k.name);
-        if (named && !(k.name==skillbuiltin) && !(link && k.hidden)) {
+        if (named && !(k.name==skillbuiltin) && !(k.name=="parnote") && !(link && k.hidden)) {
             list[n++] = k;
         }
     }
@@ -12512,7 +12520,9 @@ static b32 toolskill(Session *s, Arena scratch, Args *args)
         toolend(s, scratch, "error", text, 0, 0, {}, 0);
         return 1;
     } else if (k->builtin) {
-        Str text = builtintext(s->e, &scratch, args->args);
+        Str text = k->name=="parnote"
+                 ? trim(skillparse(&scratch, parnoteskillmd()).body)
+                 : builtintext(s->e, &scratch, args->args);
         toolend(s, scratch, "ok", text, 0, 0, {}, 0);
         return 1;
     } else if (k->peer) {

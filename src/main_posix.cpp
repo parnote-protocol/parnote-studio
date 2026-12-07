@@ -3646,7 +3646,7 @@ static Str os_scratchdir(Os *, Arena *a)
     Arena save = *a;
     Buf   b(a, base.len + 32);
     print(&b, base);
-    print(&b, base.len>1 ? Str("/prospero-") : Str("prospero-"));
+    print(&b, base.len>1 ? Str("/parnote-studio-") : Str("parnote-studio-"));
     print(&b, (i64)geteuid());
     Str   dir = finish(&b);
     Arena tmp = *a;

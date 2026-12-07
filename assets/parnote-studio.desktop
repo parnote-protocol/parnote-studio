@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Parnote Studio
+Comment=Parnote Protocol workbench and coding agent harness
+Exec=parnote-studio
+Icon=parnote-studio
+Terminal=false
+Categories=Development;Finance;
+StartupWMClass=parnote-studio

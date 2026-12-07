@@ -198,10 +198,10 @@ static void testloopbackuri(Test *t)
 static void testcfgdefault(Test *t)
 {
     static struct { Str env[2]; Str want; } cases[] = {
-        {{"XDG_CONFIG_HOME=/x", "HOME=/h"}, "/x/prospero/prospero.ini"},
-        {{"HOME=/h", "APPDATA=C:\\A"}, "/h/.config/prospero/prospero.ini"},
-        {{"APPDATA=C:\\A", {}}, "C:\\A/prospero/prospero.ini"},
-        {{"XDG_CONFIG_HOME=", "HOME=/h"}, "/h/.config/prospero/prospero.ini"},
+        {{"XDG_CONFIG_HOME=/x", "HOME=/h"}, "/x/parnote-studio/parnote-studio.ini"},
+        {{"HOME=/h", "APPDATA=C:\\A"}, "/h/.config/parnote-studio/parnote-studio.ini"},
+        {{"APPDATA=C:\\A", {}}, "C:\\A/parnote-studio/parnote-studio.ini"},
+        {{"XDG_CONFIG_HOME=", "HOME=/h"}, "/h/.config/parnote-studio/parnote-studio.ini"},
         {{{}, {}}, "(null)"},
     };
     for (iz i = 0; i < countof(cases); i++) {
@@ -223,7 +223,7 @@ static void testcfgdefault(Test *t)
     addenv(v.os, &a, "APPDATA=C:\\Users\\u\\AppData\\Roaming");
     Config *c = newconfig(v.os, &a, v.scratch, cfgdefault(v.os, &a), 1);
     expect(t, "default.normalized", c->path,
-           "C:/Users/u/AppData/Roaming/prospero/prospero.ini");
+           "C:/Users/u/AppData/Roaming/parnote-studio/parnote-studio.ini");
     expect(t, "default.unwritten", cfgfile(v.os, c->path), "(missing)");
     cfgfree(c);
 
@@ -231,12 +231,12 @@ static void testcfgdefault(Test *t)
     CfgEnv k = newcfgenv(&a);
     addenv(k.os, &a, "APPDATA=/A");
     addenv(k.os, &a, "HOME=/h");
-    os_mkdirs(k.os, a, "/A/prospero");
-    os_write(k.os, a, "/A/prospero/prospero.ini", "");
-    expect(t, "default.kept", cfgdefault(k.os, &a), "/A/prospero/prospero.ini");
-    os_mkdirs(k.os, a, "/h/.config/prospero");
-    os_write(k.os, a, "/h/.config/prospero/prospero.ini", "");
-    expect(t, "default.home", cfgdefault(k.os, &a), "/h/.config/prospero/prospero.ini");
+    os_mkdirs(k.os, a, "/A/parnote-studio");
+    os_write(k.os, a, "/A/parnote-studio/parnote-studio.ini", "");
+    expect(t, "default.kept", cfgdefault(k.os, &a), "/A/parnote-studio/parnote-studio.ini");
+    os_mkdirs(k.os, a, "/h/.config/parnote-studio");
+    os_write(k.os, a, "/h/.config/parnote-studio/parnote-studio.ini", "");
+    expect(t, "default.home", cfgdefault(k.os, &a), "/h/.config/parnote-studio/parnote-studio.ini");
 }
 
 // No file at the default location is the empty configuration, quietly,
@@ -251,7 +251,7 @@ static void testcfgseed(Test *t)
     addenv(v.os, &a, "HOME=/home/u");
     Str     path = cfgdefault(v.os, &a);
     Config *c    = newconfig(v.os, &a, v.scratch, path, 1);
-    expect(t, "seed.path", c->path, "/home/u/.config/prospero/prospero.ini");
+    expect(t, "seed.path", c->path, "/home/u/.config/parnote-studio/parnote-studio.ini");
     expect(t, "seed.unwritten", cfgfile(v.os, c->path), "(missing)");
     Stat dir = os_stat(v.os, a, "/home/u/.config");
     expect(t, "seed.nodir", istr(&a, dir.type), istr(&a, STAT_MISSING));
@@ -269,12 +269,18 @@ static void testcfgseed(Test *t)
     expect(t, "seed.exists", istr(&a, c->user != 0), "1");
     expect(t, "seed.default", cfgdefaults(c).endpoint, "");
     expect(t, "seed.newline", istr(&a, cfgseed()[cfgseed().len-1]), "10");
+    b32 inrole = 0;
     for (iz i = 0; i < c->user->lines.len; i++) {
         IniLine *l = &c->user->lines[i];
         if (l->raw.len > 79) {
             expect(t, "seed line too long", l->raw, "");
         }
-        if (l->type!=INI_BLANK && l->type!=INI_COMMENT) {
+        if (l->type == INI_SECTION) {
+            inrole = l->section && l->section->kind == "role";
+            if (!inrole) {
+                expect(t, "seed sets nothing", l->raw, "");
+            }
+        } else if (l->type!=INI_BLANK && l->type!=INI_COMMENT && !inrole) {
             expect(t, "seed sets nothing", l->raw, "");
         }
     }

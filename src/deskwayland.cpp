@@ -841,10 +841,10 @@ static Str statedir(Arena *a)
     }
     s = getenvstr("XDG_STATE_HOME");
     if (s.len) {
-        return join(a, s, "prospero");
+        return join(a, s, "parnote-studio");
     }
     s = getenvstr("HOME");
-    return s.len ? join(a, join(a, s, ".local/state"), "prospero") : Str{};
+    return s.len ? join(a, join(a, s, ".local/state"), "parnote-studio") : Str{};
 }
 
 // Where the portal's restore token for this desktop is kept.

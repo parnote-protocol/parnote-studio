@@ -4073,10 +4073,10 @@ static Str cfgdefault(Os *os, Arena *a)
 {
     Str base = os_getenv(os, a, "XDG_CONFIG_HOME");
     if (base.len) {
-        return join(a, join(a, base, "prospero"), "prospero.ini");
+        return join(a, join(a, base, "parnote-studio"), "parnote-studio.ini");
     }
-    return homeorold(os, a, userhome(os, a), ".config/prospero/prospero.ini",
-                     "APPDATA", "prospero/prospero.ini", STAT_FILE);
+    return homeorold(os, a, userhome(os, a), ".config/parnote-studio/parnote-studio.ini",
+                     "APPDATA", "parnote-studio/parnote-studio.ini", STAT_FILE);
 }
 
 // A hash over the type, size and mtime of each path, never 0, going on

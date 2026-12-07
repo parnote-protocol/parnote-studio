@@ -1781,7 +1781,7 @@ static void macuntoast(i32 id)
 #  pragma clang diagnostic ignored "-Wc23-extensions"
 #endif
 static u8 const iconpng[] = {
-    #embed "../assets/prospero.png"
+    #embed "../assets/parnote.png"
 };
 #ifdef __clang__
 #  pragma clang diagnostic pop

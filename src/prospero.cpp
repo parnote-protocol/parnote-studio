@@ -27,9 +27,9 @@
 // The edition (CMakeLists.txt): the itch.io builds are plain Prospero,
 // and source builds, as the GitHub releases, the Community Edition
 #if PROSPERO_ITCH
-#  define PROSPERO_TITLE "Prospero"
+#  define PROSPERO_TITLE "Parnote Studio"
 #else
-#  define PROSPERO_TITLE "Prospero Community Edition"
+#  define PROSPERO_TITLE "Parnote Studio"
 #endif
 
 

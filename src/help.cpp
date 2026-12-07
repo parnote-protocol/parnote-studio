@@ -80,6 +80,9 @@ static u8 const help13[] = {
 static u8 const helpskillbytes[] = {
     #embed "../assets/skills/prospero/SKILL.md"
 };
+#if __has_include("parnote_embed.h")
+#  include "parnote_embed.h"
+#endif
 #ifdef __clang__
 #  pragma clang diagnostic pop
 #endif
@@ -504,10 +507,33 @@ static Str helpskillmd()
     return {(u8 *)helpskillbytes, countof(helpskillbytes)};
 }
 
+static Str parnoteskillmd()
+{
+#if __has_include("parnote_embed.h")
+    return {(u8 *)parnoteskillbytes, countof(parnoteskillbytes)};
+#else
+    return {};
+#endif
+}
+
 // The built-in skill as skillfind lists one.
 static Skill helpskill(Arena *a)
 {
     SkillMeta m = skillparse(a, helpskillmd());
+    Skill     k = {};
+    k.name    = m.name;
+    k.desc    = skillcut(a, skilloneline(a, m.desc), SKILL_DESC);
+    k.builtin = 1;
+    return k;
+}
+
+static Skill parnoteskill(Arena *a)
+{
+    Str md = parnoteskillmd();
+    if (!md.len) {
+        return {};
+    }
+    SkillMeta m = skillparse(a, md);
     Skill     k = {};
     k.name    = m.name;
     k.desc    = skillcut(a, skilloneline(a, m.desc), SKILL_DESC);
