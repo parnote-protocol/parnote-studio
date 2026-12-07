@@ -218,6 +218,7 @@ endif()
 
 if(PROSPERO_GUI)
   include(FetchGui)
+  include(FetchImPlot)
 endif()
 
 # ariel, the terminal emulator behind the Terminal pane (ariel/), a C
@@ -278,7 +279,7 @@ if(WIN32 AND PROSPERO_GUI)
   # in a translation unit of its own (src/deskwin32.cpp)
   add_executable(prospero WIN32 src/main_win32.cpp src/deskwin32.cpp)
   target_link_libraries(prospero PRIVATE
-    prospero_gui imgui md4c ariel kernel32 advapi32 winhttp comdlg32 ole32
+    prospero_gui parnote_plot imgui md4c ariel kernel32 advapi32 winhttp comdlg32 ole32
     user32 gdi32
   )
   target_link_options(prospero PRIVATE -static -municode)
@@ -302,7 +303,7 @@ else()
   add_executable(prospero src/main_posix.cpp)
   target_link_libraries(prospero PRIVATE httpedge Threads::Threads ariel)
   if(PROSPERO_GUI)
-    target_link_libraries(prospero PRIVATE imgui md4c)
+    target_link_libraries(prospero PRIVATE parnote_plot imgui md4c)
   endif()
   # Every tool process starts under a reaper, this executable, so its
   # startup is on the critical path: loading libstdc++ dynamically costs

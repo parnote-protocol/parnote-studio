@@ -375,6 +375,7 @@ static Slice<HelpHit> helpsearch(Arena *a, Str query, iz max)
 static Str viewnames[] = {
     "sessions", "transcript", "prompt", "todo", "plan", "changes", "jobs", "log",
     "terminal", "files", "hosts", "permissions", "settings", "help", "metrics",
+    "telemetry", "maker", "swap",
 };
 
 // %XX as the byte it stands for, the rest as it is.

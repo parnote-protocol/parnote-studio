@@ -1669,6 +1669,7 @@ struct GuiLater {
 };
 
 struct Builtin;
+#include "parnote_ui.h"
 
 struct Gui {
     Os                *os;
@@ -2602,12 +2603,14 @@ struct Gui {
     f32                navhelpy;     // and Help's scroll, while navhelp
     b32                navhelp;
     b32                newmine;      // newid is a session the user asked for
+    ParnoteUi          parnote;
 };
 
 // Back and forward through jumps (navgui.cpp)
 static void     navjump(Gui *);
 static void     memgauges(Gui *, Str *, i64 *);
 static void     navtrack(Gui *);
+static void     parnote_http_record(Gui *, Record);
 static b32      navgo(Gui *, i32);
 static NavSpot *navwhereto(Gui *, i32);
 static Str      navname(Gui *, Arena *, NavSpot *);
@@ -11941,6 +11944,7 @@ static void ontask(Gui *g, Record r)
     case HTTP_BODY:
     case HTTP_DONE:
         mcpbrowsed(g, r);
+        parnote_http_record(g, r);
         return;
     case TASK_DEPLOYED: {
         GuiHost *h = 0;
@@ -13465,9 +13469,15 @@ static void gui_close(Gui *, Arena);
 static void setzoom(Gui *, f32);
 static void zoomby(Gui *, i32);
 static void setpane(Gui *, i32, b32);
+static void drawparnote_telemetry(Gui *);
+static void drawparnote_maker(Gui *);
+static void drawparnote_swap(Gui *);
+static void parnote_poll_tick(Gui *);
 
+#include "parnote_plot.h"
 #include "ime.cpp"
 #include "ui.cpp"
+#include "parnote_ui.cpp"
 #include "term.cpp"
 #include "files.cpp"
 #include "navgui.cpp"  // after files.cpp and term.cpp: FileTab, TermTab
@@ -17681,12 +17691,11 @@ static DriveOp m3ops[] = {
     {OP_MAIN, 0, 0, 0, 500, ""},
     LAYOUT("Drive"),
     {OP_CHECK, CHK_LAYOUTBACK, 0, 0, 0, "Drive"},
-    // Layouts by number too, as the View menu numbers them: the second,
-    // Compact
+    // Layouts by number too, as the View menu numbers them: Compact is 5th
     {OP_MOVE, T_TRANSCRIPT, 0, 0, 100, ""},
     {OP_KEYDOWN, 0, GKEY_CMD, KEY_CMD, 50, ""},
-    {OP_KEYDOWN, 0, GKEY_2, KEY_CMD, 50, ""},
-    {OP_KEYUP, 0, GKEY_2, KEY_CMD, 50, ""},
+    {OP_KEYDOWN, 0, GKEY_5, KEY_CMD, 50, ""},
+    {OP_KEYUP, 0, GKEY_5, KEY_CMD, 50, ""},
     {OP_KEYUP, 0, GKEY_CMD, 0, 800, ""},
     {OP_CHECK, CHK_COMPACT, 0, 0, 0, ""},
     LAYOUT("Drive"),
@@ -19575,8 +19584,8 @@ static DriveOp m3ops[] = {
     // a file opened shows it in the center
     {OP_MOVE, T_TRANSCRIPT, 0, 0, 100, ""},
     {OP_KEYDOWN, 0, GKEY_CMD, KEY_CMD, 50, ""},
-    {OP_KEYDOWN, 0, GKEY_2, KEY_CMD, 50, ""},
-    {OP_KEYUP, 0, GKEY_2, KEY_CMD, 50, ""},
+    {OP_KEYDOWN, 0, GKEY_5, KEY_CMD, 50, ""},
+    {OP_KEYUP, 0, GKEY_5, KEY_CMD, 50, ""},
     {OP_KEYUP, 0, GKEY_CMD, 0, 800, ""},
     {OP_CHECK, CHK_COMPACT, 0, 0, 0, ""},
     {OP_CHECK, CHK_FILESHOWN, 1, 0, 0, ""},
@@ -34020,6 +34029,7 @@ static i32 gui_main(Os *os, Arena mem, Str *args, i32 nargs)
     ImGui::GetAllocatorFunctions(&h->alloc, &h->free, &h->ud);
     ImGui::SetAllocatorFunctions(imheapalloc, imheapfree, h);
     ImGui::CreateContext();
+    parnote_plot_init();
     ImGuiIO &io = ImGui::GetIO();
     io.UserData     = g;
     io.IniFilename  = 0;
@@ -34191,7 +34201,15 @@ static i32 gui_main(Os *os, Arena mem, Str *args, i32 nargs)
         os_kill(os, g->proc, 1);
         os_procfree(os, g->proc);
     }
+    for (i32 i = 0; i < PARNOTE_HTTP_COUNT; i++) {
+        if (g->parnote.slots[i].http) {
+            os_httpcancel(os, g->parnote.slots[i].http);
+            os_httpfree(os, g->parnote.slots[i].http);
+            g->parnote.slots[i].http = 0;
+        }
+    }
     g->splitter.ClearFreeMemory();
+    parnote_plot_destroy();
     ImGui::DestroyContext();
     return 0;
 }

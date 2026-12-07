@@ -799,6 +799,7 @@ enum {
     GKEY_L,
     GKEY_F1,     // Help
     GKEY_DELETE, // forward delete (the Sessions pane's picks to the Trash)
+    GKEY_5,
 };
 struct GuiEvent {
     i32 kind;
@@ -903,6 +904,7 @@ static u32     os_guilimits(Os *);
 
 
 #include "json.cpp"
+#include "parnote_core.cpp"
 #include "memreport.cpp"  // after json.cpp
 #include "sse.cpp"
 #include "ini.cpp"

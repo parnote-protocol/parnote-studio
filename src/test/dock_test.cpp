@@ -52,7 +52,7 @@ static void test_dock(Test *t)
            "Tabs=Prompt\n"
            "Split=Y,0.5\n"
            "Tabs=*Jobs,Log,Help,Hosts\n"
-           "Tabs=*Plan,Terminal,Changes,Files,Permissions\n");
+           "Tabs=*Plan,Terminal,Changes,Files,Permissions,Telemetry,Maker,Swap\n");
 
     // Compact keeps the left column's width, with no right column, and
     // the terminal a tab behind the prompt, its tab bar shown
@@ -64,7 +64,7 @@ static void test_dock(Test *t)
            "Tabs=Sessions\n"
            "Tabs=*Todo,Jobs,Log\n"
            "Split=Y,0.72\n"
-           "Center=*Transcript,Plan,Changes,Files,Permissions,Help,Settings,Hosts\n"
+           "Center=*Transcript,Plan,Changes,Files,Permissions,Help,Settings,Hosts,Telemetry,Maker,Swap\n"
            "Tabs=*Prompt,Terminal\n");
 
     // Focus shows four panes, and is home to the rest above the prompt
@@ -72,14 +72,14 @@ static void test_dock(Test *t)
     expect(t, "dock.focus", dockstr(&a, &focus),
            "Shown=Transcript,Prompt,Todo,Plan\n"
            "Split=Y,0.72\n"
-           "Center=*Transcript,Todo,Plan,Changes,Files,Permissions,Sessions,Jobs,Log,Help,Settings,Hosts\n"
+           "Center=*Transcript,Todo,Plan,Changes,Files,Permissions,Sessions,Jobs,Log,Help,Settings,Hosts,Telemetry,Maker,Swap\n"
            "Tabs=Prompt\n"
            "TabBar=Hidden\n");
 
     // Every preset is whole, places every pane but the metrics and the
     // terminal once (Focus leaves it out), and reads back as written;
-    // only Focus hides Help and the rest; none keeps the terminal as it
-    // is
+    // Focus, Taker and Maker hide Help and the rest; none keeps the
+    // terminal as it is
     u32 all = (1u<<PANE_COUNT) - 1;
     for (i32 i = 0; i < PRESET_COUNT; i++) {
         DockLayout l    = dockpreset(i);
@@ -91,16 +91,17 @@ static void test_dock(Test *t)
         }
         expect(t, concat(&a, name, ".bad"), istr(&a, l.bad), "0");
         b32 focus = i == PRESET_FOCUS;
+        b32 nokeep = focus || i==PRESET_TAKER || i==PRESET_MAKER;
         u32 out   = 1u<<PANE_METRICS | (focus ? 1u<<PANE_TERMINAL : 0);
         expect(t, concat(&a, name, ".placed"), istr(&a, dockplaced(&l)), istr(&a, all & ~out));
         expect(t, concat(&a, name, ".once"), istr(&a, tabs),
                istr(&a, focus ? PANE_COUNT-2 : PANE_COUNT-1));
         expect(t, concat(&a, name, ".again"), dockagain(&a, text), text);
         expect(t, concat(&a, name, ".keep"), istr(&a, l.keep==0),
-               i==PRESET_FOCUS ? Str("1") : Str("0"));
+               nokeep ? Str("1") : Str("0"));
         expect(t, concat(&a, name, ".keepterm"), istr(&a, l.keep>>PANE_TERMINAL & 1), "0");
         expect(t, concat(&a, name, ".keepfiles"), istr(&a, l.keep>>PANE_FILES & 1),
-               focus ? Str("0") : Str("1"));
+               nokeep ? Str("0") : Str("1"));
         expect(t, concat(&a, name, ".hidefiles"), istr(&a, l.shown>>PANE_FILES & 1), "0");
         expect(t, concat(&a, name, ".hidesettings"),
                istr(&a, (l.shown|l.keep)>>PANE_SETTINGS & 1), "0");
@@ -153,7 +154,7 @@ static void test_dock(Test *t)
            "Shown=Transcript,Prompt,Todo,Plan\n"
            "Split=Y,0.6\n"
            "Split=Y,0.72\n"
-           "Center=*Transcript,Todo,Plan,Changes,Files,Permissions,Sessions,Jobs,Log,Help,Settings,Hosts\n"
+           "Center=*Transcript,Todo,Plan,Changes,Files,Permissions,Sessions,Jobs,Log,Help,Settings,Hosts,Telemetry,Maker,Swap\n"
            "Tabs=Prompt\n"
            "TabBar=Hidden\n"
            "Tabs=Terminal\n");
@@ -194,7 +195,7 @@ static void test_dock(Test *t)
     }
     // Files comes after Terminal in the panes' order, and the layout
     // file names them all
-    expect(t, "dock.panes", istr(&a, PANE_COUNT), "15");
+    expect(t, "dock.panes", istr(&a, PANE_COUNT), "18");
     expect(t, "dock.filesname", panestr(PANE_FILES), "Files");
     expect(t, "dock.filesafter", istr(&a, PANE_FILES == PANE_TERMINAL+1), "1");
 

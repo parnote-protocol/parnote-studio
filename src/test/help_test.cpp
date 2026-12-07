@@ -60,8 +60,9 @@ static void test_help(Test *t)
     // Every link of the pages and the skill
     {
         Buf bad(&a, 256);
-        for (i32 i = 0; i <= HELP_COUNT; i++) {
-            Str  md = i<HELP_COUNT ? helptext(i) : helpskillmd();
+        for (i32 i = 0; i <= HELP_COUNT + 1; i++) {
+            Str  md = i<HELP_COUNT ? helptext(i) : i==HELP_COUNT ? helpskillmd() : parnoteskillmd();
+            if (!md.len) continue;
             Doc *d  = parsedoc(&a, md, &memo);
             for (iz k = 0; k < d->links.len; k++) {
                 if (!helpgoes(a, d->links[k])) {

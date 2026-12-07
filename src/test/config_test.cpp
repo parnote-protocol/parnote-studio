@@ -481,7 +481,7 @@ static void testcfgvalidate(Test *t)
         "/c/prospero.ini:21:2: warning: unknown section kind \"provider\", "
         "expected endpoint, model, role, guard, sandbox, tools, shell, instructions, "
         "plan, skills, memory, worktree, sessions, ui, theme, terminal, desktop, web, "
-        "host, remote, container, mcp or command\n"
+        "host, remote, container, parnote, mcp or command\n"
         "/c/prospero.ini:23:8: warning: [guard] takes no name, or its "
         "settings are unused\n"
         "/c/team.ini:4:7: error: a plaintext secret in an included file is "
@@ -1253,7 +1253,12 @@ static void testcfgjson(Test *t)
         "container//args=*\n"
         "container//images=*\n"
         "container//list=always*\n"
-        "container//subagents=true*\n");
+        "container//subagents=true*\n"
+        "parnote//node_a_url=https://zph-dev.parnote.org*\n"
+        "parnote//node_b_url=https://zph-dev-b.parnote.org*\n"
+        "parnote//mirror_url=https://mirror-dev.parnote.org*\n"
+        "parnote//maker_url=https://maker-dev.parnote.org*\n"
+        "parnote//poll_seconds=10*\n");
 
     Json *schema = jsonget(j, "schema");
     expect(t, "json.schema", istr(&a, jsonlen(schema)),

@@ -263,6 +263,7 @@ static CfgKind cfgkinds[] = {
     {"host",     0, "The engine as a background host (prospero serve)"},
     {"remote",   1, "An engine on another machine, reached over ssh, by a command, or in a WSL distro"},
     {"container", 0, "Container sessions: Docker or Podman containers made for sessions"},
+    {"parnote",  0, "Parnote Studio endpoints and telemetry polling"},
     {"mcp",      1, "An MCP server, whose tools the agent may use"},
     {"command",  1, "A program the agent runs as a tool of its own, with no shell: its usage and the paths it takes"},
 };
@@ -1005,6 +1006,17 @@ static CfgKey cfgschema[] = {
      "Whether agents may start subagents in containers of their own (the "
      "task tool's image), each removed when its subagent ends; an image "
      "not in images, or one with network access, is asked about"},
+
+    {"parnote", "node_a_url", CFG_URL, "https://zph-dev.parnote.org", {}, {}, "parnote",
+     "Primary Zephyr daemon base URL for read-only /get_info polling"},
+    {"parnote", "node_b_url", CFG_URL, "https://zph-dev-b.parnote.org", {}, {}, "parnote",
+     "Secondary Zephyr daemon base URL for divergence checking"},
+    {"parnote", "mirror_url", CFG_URL, "https://mirror-dev.parnote.org", {}, {}, "parnote",
+     "Parnote mirror base URL for read-only /health polling"},
+    {"parnote", "maker_url", CFG_URL, "https://maker-dev.parnote.org", {}, {}, "parnote",
+     "Parnote maker base URL for read-only /announcement and /quote/indicative"},
+    {"parnote", "poll_seconds", CFG_INT, "10", {}, {}, "parnote",
+     "Seconds between Parnote telemetry and maker polls while a pane is visible"},
 
     {"mcp", "command", CFG_STRING, "", {}, {}, "mcp",
      "The server's program and its arguments, run without a shell (quote "

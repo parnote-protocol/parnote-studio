@@ -20199,6 +20199,10 @@ static u64 panesig(View *v, i32 pane)
         }
         hashword(&h, (u64)v->jobs.len);
         break;
+    case PANE_TELEMETRY:
+    case PANE_MAKER:
+    case PANE_SWAP:
+        break;
     }
     return hashfinal(&h) | 1;
 }
@@ -20722,5 +20726,42 @@ static void dockwindows(Gui *g)
         g->ffind.active = 0;  // its field is gone with it
         g->ffind.held   = 0;
     }
+    g->parnote.vis_telemetry = 0;
+    if (show[PANE_TELEMETRY]) {
+        near = saveddock("Log");
+        if (near) {
+            ImGui::SetNextWindowDockID(near, ImGuiCond_FirstUseEver);
+        }
+        g->parnote.vis_telemetry = beginpane(g, PANE_TELEMETRY);
+        if (g->parnote.vis_telemetry) {
+            drawparnote_telemetry(g);
+        }
+        ImGui::End();
+    }
+    g->parnote.vis_maker = 0;
+    if (show[PANE_MAKER]) {
+        near = saveddock("Transcript");
+        if (near) {
+            ImGui::SetNextWindowDockID(near, ImGuiCond_FirstUseEver);
+        }
+        g->parnote.vis_maker = beginpane(g, PANE_MAKER);
+        if (g->parnote.vis_maker) {
+            drawparnote_maker(g);
+        }
+        ImGui::End();
+    }
+    g->parnote.vis_swap = 0;
+    if (show[PANE_SWAP]) {
+        near = saveddock("Transcript");
+        if (near) {
+            ImGui::SetNextWindowDockID(near, ImGuiCond_FirstUseEver);
+        }
+        g->parnote.vis_swap = beginpane(g, PANE_SWAP);
+        if (g->parnote.vis_swap) {
+            drawparnote_swap(g);
+        }
+        ImGui::End();
+    }
+    parnote_poll_tick(g);
     g->inpane = 0;
 }
