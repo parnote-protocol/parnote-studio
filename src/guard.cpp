@@ -611,11 +611,77 @@ static b32 guardhasdeny(Guard *g)
     return 0;
 }
 
+static b32 guardends(Str s, Str suf, b32 fold)
+{
+    if (s.len < suf.len) {
+        return 0;
+    }
+    Str tail = cuthead(s, s.len - suf.len);
+    return fold ? equalfold(tail, suf) : tail == suf;
+}
+
+static b32 guardstarts(Str s, Str pre, b32 fold)
+{
+    if (s.len < pre.len) {
+        return 0;
+    }
+    Str head = takehead(s, pre.len);
+    return fold ? equalfold(head, pre) : head == pre;
+}
+
+// Tier-3 hard denies for Parnote wallet/maker secret paths: *.wal,
+// *.head, admin.sock, keypair*.json, ~/.config/parnote, ~/.local/share/parnote.
+static Str guardparnotedeny(Guard *g, Str path)
+{
+    if (!path.len) {
+        return {};
+    }
+    iz slash = path.len;
+    for (; slash>0 && path[slash-1]!='/'; slash--) {}
+    Str base = cuthead(path, slash);
+    b32 win  = g->win;
+    if (guardends(base, ".wal", win) || guardends(base, ".head", win) ||
+            (win ? equalfold(base, "admin.sock") : base=="admin.sock") ||
+            (guardstarts(base, "keypair", win) && guardends(base, ".json", win))) {
+        return path;
+    }
+    if (g->home.len) {
+        Str h = g->home;
+        for (; h.len>1 && issep(h[h.len-1], win); h.len--) {}
+        if (path.len >= h.len) {
+            b32 match = 1;
+            for (iz i = 0; i < h.len; i++) {
+                u8 a = h[i];
+                u8 b = path[i];
+                if (issep(a, win) && issep(b, win)) {
+                    continue;
+                }
+                if (win ? (a|0x20)!=(b|0x20) && a!=b : a!=b) {
+                    match = 0;
+                    break;
+                }
+            }
+            if (match && path.len > h.len+1 && (h=="/" || path[h.len]=='/')) {
+                Str rel = cuthead(path, h.len + (h=="/" ? 0 : 1));
+                if (within(".config/parnote", rel, win) ||
+                        within(".local/share/parnote", rel, win)) {
+                    return path;
+                }
+            }
+        }
+    }
+    return {};
+}
+
 // The user's deny that holds a path lexically, by either form of the
 // denies and roots: for the many paths a search lists, which cost no
 // look at the file system.
 static Str guarddenylex(Guard *g, Str path)
 {
+    Str pd = guardparnotedeny(g, path);
+    if (pd.data) {
+        return pd;
+    }
     if (!guardhasdeny(g)) {
         return {};
     }
@@ -735,6 +801,12 @@ static GuardPath guardpath(Os *os, Arena *a, Guard *g, Str path, b32 read)
     path   = g->win ? msysdrive(a, path) : path;
     r.path = normpath(a, g->cwd, expandhome(a, path, g->home, g->win), g->win);
 
+    Str pd = guardparnotedeny(g, r.path);
+    if (pd.data) {
+        r.deny = pd;
+        return r;
+    }
+
     // Lexically, against either form of each root: the real path of a
     // root is the same place
     b32 lexok = 0;
@@ -745,14 +817,24 @@ static GuardPath guardpath(Os *os, Arena *a, Guard *g, Str path, b32 read)
     }
     if (!lexok) {
         // The real path is not needed, nor looked for, but for a deny
+        Str real = realpathof(os, a, r.path, g->win);
+        Str prd  = real.data ? guardparnotedeny(g, real) : Str{};
+        if (prd.data) {
+            r.deny = prd;
+            return r;
+        }
         if (guardhasdeny(g)) {
-            Str real = realpathof(os, a, r.path, g->win);
             r.deny = guarddenyform(g, real.data ? real : r.path, read, 1);
         }
         return r;
     }
 
     r.real = realpathof(os, a, r.path, g->win);
+    Str prd = r.real.data ? guardparnotedeny(g, r.real) : Str{};
+    if (prd.data) {
+        r.deny = prd;
+        return r;
+    }
     b32 holed = 0;
     for (iz i = 0; i<g->roots.len && !r.inside; i++) {
         GuardRoot *t  = &g->roots[i];

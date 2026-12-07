@@ -874,6 +874,7 @@ static Str istr(Arena *a, i64 v)
 #  include "test/gemma_test.cpp"
 #  include "test/gemmachat_test.cpp"
 #endif
+#include "test/parnote_test.cpp"
 
 int main()
 {
@@ -1016,6 +1017,7 @@ int main()
     test_a11ylog(&t);
     test_viewexport(&t);
     #endif
+    test_parnote(&t);
 
     fprintf(stderr, "%d tests, %d failed\n", t.run, t.failed);
     return t.failed ? 1 : 0;

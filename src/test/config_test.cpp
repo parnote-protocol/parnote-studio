@@ -1231,7 +1231,7 @@ static void testcfgjson(Test *t)
         "terminal//copy_on_select=false*\n"
         "terminal//agent=true*\n"
         "terminal//integration=true*\n"
-        "desktop//offer=all*\n"
+        "desktop//offer=none*\n"
         "desktop//ask=true*\n"
         "desktop//ask_timeout=60*\n"
         "desktop//images=3*\n"

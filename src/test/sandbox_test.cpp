@@ -167,12 +167,16 @@ static void test_sandbox(Test *t)
             expect(t, concat(a, name, " (hook)"), hook, want);
         }
 
-        // Reads: anywhere but the denies, the state and secrets
+        // Reads: default-deny outside workspace, OS runtime roots, and session
+        // state (Bypass allows everything except Tier-3 denies and state)
         struct { Str path, want; } reads[] = {
-            {"/out/x", "1"}, {"/w/sec/x", "0"}, {"/w/sec/open/x", "1"},
+            {"/out/x", m==2 ? "1" : "0"}, {"/usr/bin/sh", "1"}, {"/w/src/a.c", "1"},
+            {"/w/sec/x", "0"}, {"/w/sec/open/x", "1"},
             {"/state/other", "0"}, {"/state/sess/events.jsonl", "1"},
             {"/state/sess/plan.md", "1"}, {"/cfg/api.key", "0"},
             {"/cfg/prospero.ini", "1"}, {"/w/wt/x", "1"},
+            {"/home/u/.config/parnote/wallet.json", "0"},
+            {"/home/u/.local/share/parnote/db", "0"},
         };
         for (iz i = 0; i < countof(reads); i++) {
             Str name = concat(a, concat(a, concat(a, "sandbox read ", mnames[m]), " "),
@@ -216,7 +220,7 @@ static void test_sandbox(Test *t)
                "(subpath \"/w/.git\") (regex #\"^......./[Hh][Oo][Oo][Kk][Ss](/|$)\")))\n")),
                "1");
         expect(t, "sbpl state read", istr(a, sbhas(prof,
-               "(deny file-read-data file-clone (subpath \"/state\"))\n")), "1");
+               "(deny file-read-data file-clone (subpath \"/\"))\n")), "1");
         expect(t, "sbpl session read", istr(a, sbhas(prof,
                "(allow file-read-data file-clone (subpath \"/state/sess\"))\n")), "1");
         expect(t, "sbpl socket dir", istr(a, sbhas(prof,

@@ -667,7 +667,7 @@ static CfgKey cfgschema[] = {
      "Days a session deleted stays in the Trash, where it can be restored, "
      "before it is removed for good; 0 for no Trash, deleting at once"},
 
-    {"desktop", "offer", CFG_ENUM, "all", {}, "none roles all", "desktop",
+    {"desktop", "offer", CFG_ENUM, "none", {}, "none roles all", "desktop",
      "Which sessions get the desktop tool, where it can work (a display "
      "and a helper): none, roles whose tools list desktop, or all, "
      "sessions without a role too"},

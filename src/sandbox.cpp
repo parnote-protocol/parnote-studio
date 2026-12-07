@@ -261,9 +261,54 @@ static SandboxPlan sandboxplan(Arena *a, BashGuard *bg, i32 platform)
         sbrule(&w, bg->planfile, 0, SBR_ALLOW, 1);
     }
 
-    // Reads
+    // Reads: default-deny outside Bypass, with explicit workspace and
+    // standard OS runtime/toolchain allowlist
     SandboxBuild r = {a, {}};
-    sbrule(&r, "/", 1, SBR_ALLOW, 0);
+    sbrule(&r, "/", 1, bypass ? SBR_ALLOW : SBR_DENY, 0);
+    if (!bypass) {
+        for (iz i = 0; i < bg->g.roots.len; i++) {
+            sbrule(&r, bg->g.roots[i].real, 1, SBR_ALLOW, 1);
+        }
+        if (bg->scratchreal.len) {
+            sbrule(&r, bg->scratchreal, 1, SBR_ALLOW, 1);
+        }
+        for (iz i = 0; i < bg->temps.len; i++) {
+            sbrule(&r, bg->temps[i], 1, SBR_ALLOW, 1);
+        }
+        for (iz i = 0; i < bg->caches.len; i++) {
+            sbrule(&r, bg->caches[i].path, 1, SBR_ALLOW, 1);
+        }
+        for (iz i = 0; i < bg->gitdirs.len; i++) {
+            sbrule(&r, bg->gitdirs[i], 1, SBR_ALLOW, 1);
+        }
+        for (iz i = 0; i < bg->config.len; i++) {
+            sbrule(&r, bg->config[i], 0, SBR_ALLOW, 1);
+        }
+        if (bg->planfile.len) {
+            sbrule(&r, bg->planfile, 0, SBR_ALLOW, 1);
+        }
+        for (iz i = 0; i < bg->runtime.len; i++) {
+            if (bg->runtime[i].kind == GUARDP_KEEP) {
+                sbrule(&r, bg->runtime[i].path, 1, SBR_ALLOW, 1);
+            }
+        }
+        static Str const os_dirs[] = {
+            "/usr", "/bin", "/sbin", "/lib", "/lib64",
+            "/etc/ssl", "/etc/ld.so.conf.d",
+            "/dev", "/proc", "/System", "/opt/dev", "/Library",
+        };
+        for (iz i = 0; i < countof(os_dirs); i++) {
+            sbrule(&r, os_dirs[i], 1, SBR_ALLOW, 1);
+        }
+        static Str const os_files[] = {
+            "/etc/resolv.conf", "/etc/hosts", "/etc/ld.so.cache",
+            "/etc/ld.so.conf", "/etc/passwd", "/etc/group",
+            "/etc/nsswitch.conf",
+        };
+        for (iz i = 0; i < countof(os_files); i++) {
+            sbrule(&r, os_files[i], 0, SBR_ALLOW, 1);
+        }
+    }
     if (state.len) {
         sbrule(&r, state, 1, SBR_DENY, 1);
         for (iz i = 0; i < bg->g.roots.len; i++) {
@@ -314,6 +359,14 @@ static SandboxPlan sandboxplan(Arena *a, BashGuard *bg, i32 platform)
     for (iz i = 0; i < bg->keys.len; i++) {
         sbrule(&w, bg->keys[i], 0, SBR_DENY, 3);
         sbrule(&r, bg->keys[i], 0, SBR_DENY, 3);
+    }
+    if (bg->g.home.len) {
+        Str pcfg  = join(a, bg->g.home, ".config/parnote");
+        Str pdata = join(a, bg->g.home, ".local/share/parnote");
+        sbrule(&w, pcfg,  1, SBR_DENY, 3, win);
+        sbrule(&r, pcfg,  1, SBR_DENY, 3, win);
+        sbrule(&w, pdata, 1, SBR_DENY, 3, win);
+        sbrule(&r, pdata, 1, SBR_DENY, 3, win);
     }
     for (iz i = 0; i < bg->sockets.len; i++) {
         BashGuardPath *s = &bg->sockets[i];
@@ -526,7 +579,7 @@ static Str sandboxsbpl(Arena *a, SandboxPlan *p, Slice<Str> firmlinks, Str *err)
         ok = sbfilter(&b, *a, &r, firmlinks);
         print(&b, ")\n");
     }
-    ok = ok && sbrules(&b, *a, p->reads, sbreads, 1, firmlinks);
+    ok = ok && sbrules(&b, *a, p->reads, sbreads, bypass, firmlinks);
     if (!ok) {
         *err = "a path holds a control character";
         return {};
@@ -800,9 +853,14 @@ static Slice<Str> sandboxbwrap(Arena *a, Os *os, SandboxPlan *p, b32 pidns, Slic
     // The base: the whole system, read-only but in Bypass, with devices
     // and /proc as they are
     i32 base = sbmstate(p, *a, "/", 1);
-    arg(base==SBM_RW ? Str("--bind") : Str("--ro-bind"));
-    arg("/");
-    arg("/");
+    if (base == SBM_HIDE) {
+        arg("--tmpfs");
+        arg("/");
+    } else {
+        arg(base==SBM_RW ? Str("--bind") : Str("--ro-bind"));
+        arg("/");
+        arg("/");
+    }
     arg("--dev-bind");
     arg("/dev");
     arg("/dev");
@@ -905,6 +963,10 @@ static Slice<Str> sandboxbwrap(Arena *a, Os *os, SandboxPlan *p, b32 pidns, Slic
             }
             break;
         }
+    }
+    if (base == SBM_HIDE) {
+        arg("--remount-ro");
+        arg("/");
     }
     for (iz i = 0; i < remount.len; i++) {
         arg("--remount-ro");

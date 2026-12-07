@@ -3575,17 +3575,28 @@ static b32 envnameis(Str entry, Str name, b32 fold)
     return fold ? equalfold(n, name) : n==name;
 }
 
+static b32 envnameprefix(Str entry, Str prefix, b32 fold)
+{
+    iz eq = 1;
+    for (; eq<entry.len && entry[eq]!='='; eq++) {}
+    if (eq >= entry.len || eq < prefix.len) {
+        return 0;
+    }
+    Str n = takehead(entry, prefix.len);
+    return fold ? equalfold(n, prefix) : n==prefix;
+}
+
 // The complete environment for an agent command, without the variables
 // named in secrets: those the configuration's keys come from (env:NAME,
 // cfgsecrets), which a command could otherwise print into the session,
-// its log, and the next request.
+// its log, and the next request, plus PARNOTE_* secret variables.
 static Slice<Str> shellenv(Arena *a, Slice<Str> inherited, b32 windows,
                            Slice<Str> secrets)
 {
     Slice<Str> r = {};
     for (iz i = 0; i < inherited.len; i++) {
         Str  e    = inherited[i];
-        b32  drop = 0;
+        b32  drop = envnameprefix(e, "PARNOTE_", windows);
         for (iz k = 0; !drop && k<countof(envstrip); k++) {
             drop = envnameis(e, envstrip[k], windows);
         }

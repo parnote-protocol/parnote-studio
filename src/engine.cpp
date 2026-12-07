@@ -1268,6 +1268,7 @@ struct Engine {
     EHttp      *freehttp; // handles to reuse (ehttp)
     struct BlForget *blf;    // forgets sent (blforgetsid)
     struct BlForget *freeblf;
+    b32         parnote_wallet_active;  // runtime lock disabling TOOL_DESKTOP
     Relay      *relay;    // offers, relayed calls, and those served (relay.cpp)
     SkillFetch *skillfetches;  // relayed skills being fetched
     Terms      *terms;    // terminals' shells (ptyhost.cpp)
@@ -9484,8 +9485,20 @@ static Slice<Str> deskhelper(Engine *e, Arena *a)
     return r;
 }
 
+#ifndef PARNOTE_DISABLE_DESKTOP
+#  define PARNOTE_DISABLE_DESKTOP 0
+#endif
+
+static b32 parnote_desktop_locked(Engine *e)
+{
+    return PARNOTE_DISABLE_DESKTOP || (e && e->parnote_wallet_active);
+}
+
 static Str deskoffer(Engine *e)
 {
+    if (parnote_desktop_locked(e)) {
+        return "none";
+    }
     return trim(cfgget(e->cfg, "desktop", "", "offer", 0));
 }
 
@@ -9495,6 +9508,9 @@ static Str deskoffer(Engine *e)
 // does not have. A test's helper (PROSPERO_TEST_DESKTOP) always could.
 static b32 deskusable(Engine *e, Arena scratch)
 {
+    if (parnote_desktop_locked(e)) {
+        return 0;
+    }
     if (os_getenv(e->os, &scratch, "PROSPERO_TEST_DESKTOP").len) {
         return 1;
     } else if (!deskhelper(e, &scratch).len) {
@@ -10748,6 +10764,13 @@ static void deskrecord(Session *s, Arena scratch, Record r)
 static b32 deskcall(Session *s, Arena scratch, DeskArgs *d)
 {
     Engine *e   = s->e;
+    if (parnote_desktop_locked(e)) {
+        toolstart(s, scratch);
+        toolend(s, scratch, "denied",
+                "Desktop tool is disabled while a Parnote wallet or maker session is active.",
+                0, 0, {}, 0);
+        return 1;
+    }
     Block  *c   = &s->calls[s->callidx];
     i32     cls = deskclass(d->action);
     Grant   g   = {};
@@ -31183,6 +31206,7 @@ static Engine *newengine(Os *os, Arena *perm, Config *cfg, Str statedir,
     Str gh = os_getenv(os, &e->perm, "PROSPERO_TEST_COPILOT_AUTH");
     e->ghauth = gh.len ? gh : copilotgithub;
     e->ghapi  = gh.len ? gh : copilotghapi;
+    e->parnote_wallet_active = os_getenv(os, &e->perm, "PARNOTE_WALLET_ACTIVE") == "1";
     // URL includes refresh in the background now, every ten minutes
     cfgattach(cfg, e->in, 10*e->minute);
     return e;
