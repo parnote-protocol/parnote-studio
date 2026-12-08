@@ -1775,7 +1775,8 @@ static void macuntoast(i32 id)
 }
 #endif
 
-// The program's icon, 256 pixels (tools/icons.py)
+// The program's icon, 256 pixels: the Parnote monogram, parnote.org's
+// geometry and colors (parnote_mark in parnote_ui.cpp draws the same)
 #ifdef __clang__
 #  pragma clang diagnostic push
 #  pragma clang diagnostic ignored "-Wc23-extensions"

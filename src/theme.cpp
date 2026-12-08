@@ -27,6 +27,16 @@
 // that differ from it as the base's differ from its own (themebuild), as
 // do a field and a scrollbar. A tool's output, left unset, follows code.
 //
+// The built-in palettes are Parnote's, as parnote.org's stylesheet has
+// them: paper, paper-subtle, ink, ink-muted, accent, accent-hover,
+// accent-tint, border and border-strong, light (#F6F3EC, #EDE8DD,
+// #1A1D1B, #565B57, #2F5D50, #244A40, #DFE8E2, #D6D0C4, #8C8A80) and
+// dark (#121513, #1B1F1C, #ECE8DF, #A3A69F, #7FB3A0, #9CC7B6, #1E2D28,
+// #2C322E, #5E655F). Panels are paper, text ink, hints ink-muted, bars
+// and code blocks paper-subtle, rows and buttons shades of the tint,
+// lines the border. What the site has no color for (states, syntax,
+// the terminal) is chosen to read on them.
+//
 // This is free and unencumbered software released into the public domain.
 
 enum : i32 {
@@ -110,156 +120,156 @@ static constexpr u32 rgb(i32 r, i32 g, i32 b)
 
 static Palette themedark = {
     .dark      = 1,
-    .clear     = rgb( 20,  20,  23),
-    .panel     = rgb( 15,  15,  16),
-    .paneltext = rgb(255, 255, 255),
-    .paneldim  = rgb(153, 153, 153),
-    .frame     = rgb( 30,  47,  74),
-    .framehover  = rgb( 48,  64,  79),
-    .frameactive = rgb( 54,  84, 120),
-    .selrow    = rgb( 32,  58,  89),
-    .rowhover  = rgb( 28,  46,  70),
-    .rowpress  = rgb( 36,  54,  80),
-    .btn       = rgb( 36,  69, 110),
-    .btnhover  = rgb( 46,  88, 140),
-    .btnpress  = rgb( 30,  62, 104),
-    .btnon     = rgb( 24,  98, 184),
-    .btnonhover= rgb( 36, 112, 204),
-    .bar       = rgb( 52,  96, 170),
-    .tabbar    = rgb( 10,  10,  10),
-    .tabbaron  = rgb( 41,  74, 122),
-    .tab       = rgb( 45,  87, 144),
-    .tabsel    = rgb( 51, 105, 173),
-    .accent    = rgb( 66, 150, 250),
-    .border    = rgb( 62,  62,  72),
-    .scroll    = rgb( 79,  79,  79),
-    .scrollhover = rgb(105, 105, 105),
-    .scrollpress = rgb(130, 130, 130),
-    .scrolltrack = rgb( 10,  10,  10),
-    .menubar   = rgb( 36,  36,  36),
-    .text      = rgb(222, 222, 222),
-    .dim       = rgb(160, 170, 190),
-    .reasoning = rgb(150, 150, 150),
-    .link      = rgb(100, 160, 240),
-    .code      = rgb(225, 190, 140),
-    .codetext  = rgb(212, 212, 212),
-    .codebg    = rgb( 30,  30,  34),
-    .headerbg  = rgb( 45,  45,  52),
-    .quote     = rgb( 90,  90, 100),
-    .rule      = rgb( 80,  80,  88),
-    .marker    = rgb(160, 160, 170),
-    .sel       = rgb( 38,  79, 120),
+    .clear     = rgb( 44,  50,  46),
+    .panel     = rgb( 18,  21,  19),
+    .paneltext = rgb(236, 232, 223),
+    .paneldim  = rgb(163, 166, 159),
+    .frame     = rgb( 34,  39,  35),
+    .framehover= rgb( 38,  52,  46),
+    .frameactive= rgb( 46,  65,  56),
+    .selrow    = rgb( 36,  55,  47),
+    .rowhover  = rgb( 30,  45,  40),
+    .rowpress  = rgb( 42,  63,  55),
+    .btn       = rgb( 36,  55,  47),
+    .btnhover  = rgb( 46,  70,  60),
+    .btnpress  = rgb( 30,  45,  40),
+    .btnon     = rgb( 49,  96,  82),
+    .btnonhover= rgb( 56, 108,  91),
+    .bar       = rgb( 49,  96,  82),
+    .tabbar    = rgb( 27,  31,  28),
+    .tabbaron  = rgb( 30,  45,  40),
+    .tab       = rgb( 34,  39,  35),
+    .tabsel    = rgb( 18,  21,  19),
+    .accent    = rgb(127, 179, 160),
+    .border    = rgb( 44,  50,  46),
+    .scroll    = rgb( 58,  65,  60),
+    .scrollhover= rgb( 94, 101,  95),
+    .scrollpress= rgb(122, 129, 123),
+    .scrolltrack= rgb( 21,  24,  22),
+    .menubar   = rgb( 27,  31,  28),
+    .text      = rgb(236, 232, 223),
+    .dim       = rgb(163, 166, 159),
+    .reasoning = rgb(150, 154, 147),
+    .link      = rgb(127, 179, 160),
+    .code      = rgb(217, 185, 138),
+    .codetext  = rgb(224, 220, 211),
+    .codebg    = rgb( 27,  31,  28),
+    .headerbg  = rgb( 34,  39,  35),
+    .quote     = rgb( 94, 101,  95),
+    .rule      = rgb( 58,  65,  60),
+    .marker    = rgb(163, 166, 159),
+    .sel       = rgb( 47,  93,  80),
     .seltext   = rgb(255, 255, 255),
-    .userbg    = rgb( 40,  44,  52),
-    .toolbg    = rgb( 34,  36,  40),
-    .askbg     = rgb( 48,  42,  30),
-    .summary   = rgb(200, 200, 205),
-    .tooltext  = rgb(225, 190, 140),
+    .userbg    = rgb( 30,  45,  40),
+    .toolbg    = rgb( 27,  31,  28),
+    .askbg     = rgb( 43,  38,  24),
+    .summary   = rgb(201, 198, 189),
+    .tooltext  = rgb(217, 185, 138),
     .hl = {
         0,
-        rgb(118, 160, 115),  // comment
-        rgb(198, 140, 228),  // keyword
-        rgb( 86, 182, 194),  // type
-        rgb(214, 157, 133),  // string
+        rgb(126, 156, 132),  // comment
+        rgb(198, 154, 224),  // keyword
+        rgb(111, 193, 196),  // type
+        rgb(217, 169, 138),  // string
         rgb(181, 206, 168),  // number
-        rgb(197, 134, 192),  // preprocessor
-        rgb(156, 220, 254),  // variable
+        rgb(201, 138, 196),  // preprocessor
+        rgb(156, 211, 238),  // variable
         rgb(220, 220, 170),  // function
-        rgb(120, 200, 120),  // diff inserted
-        rgb(230, 110, 110),  // diff deleted
-        rgb(150, 170, 230),  // diff header
+        rgb(125, 201, 139),  // diff inserted
+        rgb(240, 138, 138),  // diff deleted
+        rgb(156, 176, 230),  // diff header
     },
-    .ok        = rgb(110, 200, 120),
-    .bad       = rgb(250, 132, 132),
-    .amber     = rgb(235, 180,  80),
-    .active    = rgb(110, 170, 240),
+    .ok        = rgb(125, 201, 139),
+    .bad       = rgb(240, 138, 138),
+    .amber     = rgb(227, 178,  90),
+    .active    = rgb(138, 180, 232),
     .stale     = rgb(255, 102,  77),
     .ansi = {
-        rgb( 40,  42,  46), rgb(205,  49,  49), rgb( 13, 188, 121), rgb(229, 229,  16),
-        rgb( 36, 114, 200), rgb(188,  63, 188), rgb( 17, 168, 205), rgb(204, 204, 204),
-        rgb(102, 102, 102), rgb(241,  76,  76), rgb( 35, 209, 139), rgb(245, 245,  67),
-        rgb( 59, 142, 234), rgb(214, 112, 214), rgb( 41, 184, 219), rgb(229, 229, 229),
+        rgb( 44,  50,  46), rgb(205,  74,  74), rgb( 79, 181, 122), rgb(214, 194,  74),
+        rgb( 74, 143, 208), rgb(188, 106, 188), rgb( 63, 176, 196), rgb(201, 198, 189),
+        rgb( 94, 101,  95), rgb(240, 138, 138), rgb(125, 201, 139), rgb(235, 217, 107),
+        rgb(138, 180, 232), rgb(214, 138, 214), rgb(111, 208, 224), rgb(236, 232, 223),
     },
-    .termfg     = rgb(222, 222, 222),
-    .termbg     = rgb( 15,  15,  16),
-    .termcursor = rgb(230, 230, 230),
+    .termfg     = rgb(236, 232, 223),
+    .termbg     = rgb( 18,  21,  19),
+    .termcursor = rgb(236, 232, 223),
 };
 
 static Palette themelight = {
     .dark      = 0,
-    .clear     = rgb(214, 214, 218),
-    .panel     = rgb(240, 240, 240),
-    .paneltext = rgb(  0,   0,   0),
-    .paneldim  = rgb( 98,  98,  98),
-    .frame     = rgb(255, 255, 255),
-    .framehover  = rgb(171, 204, 244),
-    .frameactive = rgb(124, 180, 247),
-    .selrow    = rgb(186, 212, 243),
-    .rowhover  = rgb(206, 224, 246),
-    .rowpress  = rgb(190, 212, 240),
-    .btn       = rgb(176, 206, 244),
-    .btnhover  = rgb(150, 190, 244),
-    .btnpress  = rgb(124, 172, 236),
-    .btnon     = rgb(100, 160, 240),
-    .btnonhover= rgb( 84, 144, 228),
-    .bar       = rgb(150, 190, 240),
-    .tabbar    = rgb(209, 209, 209),
-    .tabbaron  = rgb(255, 255, 255),
-    .tab       = rgb(237, 245, 255),
-    .tabsel    = rgb(180, 213, 253),
-    .accent    = rgb( 66, 150, 250),
-    .border    = rgb(153, 153, 153),
-    .scroll    = rgb(189, 189, 189),
-    .scrollhover = rgb(148, 148, 148),
-    .scrollpress = rgb(125, 125, 125),
-    .scrolltrack = rgb(245, 245, 245),
-    .menubar   = rgb(219, 219, 219),
-    .text      = rgb( 32,  33,  36),
-    .dim       = rgb( 80,  88, 100),
-    .reasoning = rgb( 92,  92,  96),
-    .link      = rgb(  0,  88, 190),
-    .code      = rgb(150,  60,   0),
-    .codetext  = rgb( 36,  41,  47),
-    .codebg    = rgb(228, 230, 235),
-    .headerbg  = rgb(222, 225, 231),
-    .quote     = rgb(176, 181, 190),
-    .rule      = rgb(196, 199, 206),
-    .marker    = rgb( 90,  94, 104),
-    .sel       = rgb(180, 213, 255),
-    .seltext   = rgb(  0,   0,   0),
-    .userbg    = rgb(221, 229, 241),
-    .toolbg    = rgb(230, 231, 234),
-    .askbg     = rgb(252, 243, 220),
-    .summary   = rgb( 52,  56,  64),
-    .tooltext  = rgb(150,  60,   0),
+    .clear     = rgb(214, 208, 196),
+    .panel     = rgb(246, 243, 236),
+    .paneltext = rgb( 26,  29,  27),
+    .paneldim  = rgb( 86,  91,  87),
+    .frame     = rgb(237, 232, 221),
+    .framehover= rgb(223, 232, 226),
+    .frameactive= rgb(207, 221, 213),
+    .selrow    = rgb(223, 232, 226),
+    .rowhover  = rgb(232, 234, 226),
+    .rowpress  = rgb(207, 221, 213),
+    .btn       = rgb(223, 232, 226),
+    .btnhover  = rgb(207, 221, 213),
+    .btnpress  = rgb(191, 209, 199),
+    .btnon     = rgb(156, 192, 177),
+    .btnonhover= rgb(138, 179, 162),
+    .bar       = rgb(169, 201, 187),
+    .tabbar    = rgb(237, 232, 221),
+    .tabbaron  = rgb(214, 208, 196),
+    .tab       = rgb(228, 222, 209),
+    .tabsel    = rgb(246, 243, 236),
+    .accent    = rgb( 47,  93,  80),
+    .border    = rgb(214, 208, 196),
+    .scroll    = rgb(189, 183, 170),
+    .scrollhover= rgb(140, 138, 128),
+    .scrollpress= rgb(111, 110, 102),
+    .scrolltrack= rgb(237, 232, 221),
+    .menubar   = rgb(237, 232, 221),
+    .text      = rgb( 26,  29,  27),
+    .dim       = rgb( 86,  91,  87),
+    .reasoning = rgb( 94,  99,  95),
+    .link      = rgb( 47,  93,  80),
+    .code      = rgb(122,  67,  16),
+    .codetext  = rgb( 26,  29,  27),
+    .codebg    = rgb(237, 232, 221),
+    .headerbg  = rgb(228, 222, 209),
+    .quote     = rgb(140, 138, 128),
+    .rule      = rgb(214, 208, 196),
+    .marker    = rgb( 86,  91,  87),
+    .sel       = rgb(169, 201, 187),
+    .seltext   = rgb( 26,  29,  27),
+    .userbg    = rgb(223, 232, 226),
+    .toolbg    = rgb(237, 232, 221),
+    .askbg     = rgb(243, 231, 200),
+    .summary   = rgb( 58,  63,  59),
+    .tooltext  = rgb(122,  67,  16),
     .hl = {
         0,
-        rgb( 89,  99, 110),  // comment
-        rgb(176,  18,  40),  // keyword
-        rgb(146,  54,   0),  // type
-        rgb( 10,  48, 105),  // string
-        rgb(  5,  80, 174),  // number
-        rgb(110,  60, 190),  // preprocessor
-        rgb(  0,  92, 130),  // variable
-        rgb(102,  57, 186),  // function
-        rgb( 17,  99,  41),  // diff inserted
-        rgb(130,   7,  30),  // diff deleted
-        rgb(  5,  80, 174),  // diff header
+        rgb( 90,  97,  91),  // comment
+        rgb(142,  36,  48),  // keyword
+        rgb(122,  67,  16),  // type
+        rgb( 47,  93,  80),  // string
+        rgb( 29,  85, 115),  // number
+        rgb(106,  60, 156),  // preprocessor
+        rgb( 26,  79,  99),  // variable
+        rgb( 91,  58, 140),  // function
+        rgb( 28, 100,  52),  // diff inserted
+        rgb(142,  31,  43),  // diff deleted
+        rgb( 29,  85, 115),  // diff header
     },
-    .ok        = rgb( 16, 100,  42),
-    .bad       = rgb(168,  24,  34),
-    .amber     = rgb(125,  78,   0),
-    .active    = rgb(  0,  80, 176),
-    .stale     = rgb(180,  40,  20),
+    .ok        = rgb( 28, 100,  52),
+    .bad       = rgb(155,  31,  40),
+    .amber     = rgb(120,  74,   0),
+    .active    = rgb( 29,  85, 115),
+    .stale     = rgb(168,  48,  28),
     .ansi = {
-        rgb(  0,   0,   0), rgb(205,  49,  49), rgb(  0, 138,   0), rgb(128, 118,   0),
-        rgb(  4,  81, 165), rgb(188,   5, 188), rgb(  5, 132, 168), rgb( 85,  85,  85),
-        rgb(102, 102, 102), rgb(205,  49,  49), rgb( 20, 160,  20), rgb(150, 140,   0),
-        rgb(  4,  81, 165), rgb(188,   5, 188), rgb(  5, 152, 188), rgb(165, 165, 165),
+        rgb( 26,  29,  27), rgb(179,  38,  30), rgb( 28, 100,  52), rgb(122, 100,   0),
+        rgb( 29,  85, 115), rgb(138,  46, 138), rgb( 14, 108, 122), rgb( 86,  91,  87),
+        rgb(111, 110, 102), rgb(192,  57,  43), rgb( 47, 125,  69), rgb(140, 116,   0),
+        rgb( 42, 108, 146), rgb(160,  63, 160), rgb( 20, 133, 150), rgb(140, 138, 128),
     },
-    .termfg     = rgb( 32,  33,  36),
-    .termbg     = rgb(255, 255, 255),
-    .termcursor = rgb( 32,  33,  36),
+    .termfg     = rgb( 26,  29,  27),
+    .termbg     = rgb(246, 243, 236),
+    .termcursor = rgb( 26,  29,  27),
 };
 
 // A [theme NAME] key and the palette color it sets, in config.cpp's

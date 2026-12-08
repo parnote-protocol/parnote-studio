@@ -837,6 +837,13 @@ static void themestyle(ImGuiStyle *st, Palette *p)
     c[ImGuiCol_PlotHistogram] = ImGui::ColorConvertU32ToFloat4(p->bar);
     c[ImGuiCol_TextLink]      = ImGui::ColorConvertU32ToFloat4(p->link);
     c[ImGuiCol_PopupBg]       = ImGui::ColorConvertU32ToFloat4(p->panel);
+    // Tables (the Parnote panes'), as the transcript draws its own: the
+    // stock styles' header is their blue
+    c[ImGuiCol_TableHeaderBg]     = v(p->headerbg);
+    c[ImGuiCol_TableBorderStrong] = v(p->border);
+    c[ImGuiCol_TableBorderLight]  = v(p->rule);
+    c[ImGuiCol_TableRowBg]        = v(p->panel, 0);
+    c[ImGuiCol_TableRowBgAlt]     = v(p->paneltext, 0.04f);
 }
 
 // Put the theme in effect: the one configured, or the system's. A change
@@ -6340,11 +6347,49 @@ static b32 nosetup(Gui *g)
     return 1;
 }
 
+// Parnote's line, as parnote.org has it
+static char const parnote_tagline[] =
+    "Native cross-chain atomic swaps. No bridge, no wrapped tokens, no custodian, "
+    "no shared vault. Execute or refund. Open source.";
+
+// The head of an empty transcript's welcome, at p and wrap wide: the
+// mark, the program's name beside it, a rule in the accent, and the
+// line above. Drawn, never an event of the session: no model, export
+// or engine sees it. Returns where what follows begins.
+static f32 drawbrandhead(Gui *g, ImVec2 p, f32 wrap)
+{
+    f32         sc    = g->scale;
+    f32         mark  = (f32)(i32)(48*sc + 0.5f);
+    ImDrawList *dl    = ImGui::GetWindowDrawList();
+    ImFont     *bold  = stylefont(&g->fonts, STYLE_BOLD|(1<<STYLE_HSHIFT));
+    f32         hsize = stylesize(&g->fonts, STYLE_BOLD|(1<<STYLE_HSHIFT));
+    Str         name  = "Parnote Studio";
+    p = v2((f32)(i32)(p.x + 4*sc + 0.5f), (f32)(i32)(p.y + 0.5f));
+    wrap -= 8*sc;
+    parnote_mark(dl, p, mark);
+    dl->AddText(bold, hsize, v2(p.x + mark + 14*sc, p.y + (f32)(i32)((mark - hsize)/2)),
+                g->pal->text, (char const *)name.data, (char const *)name.data + name.len);
+    f32 y = p.y + mark + 14*sc;
+    // The accent as each theme has it: the site's emerald on paper, its
+    // brighter one on the dark paper
+    u32 accent = g->pal->dark ? IM_COL32(0x3d, 0x7a, 0x68, 255) : IM_COL32(0x2f, 0x5d, 0x50, 255);
+    dl->AddRectFilled(v2(p.x, y), v2(p.x + mark, y + (f32)(i32)(2*sc + 0.5f)), accent);
+    y += 12*sc;
+    ImGui::SetCursorScreenPos(v2(p.x, y));
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + wrap);
+    ImGui::PushStyleColor(ImGuiCol_Text, g->pal->text);
+    ImGui::TextUnformatted(parnote_tagline);
+    ImGui::PopStyleColor();
+    ImGui::PopTextWrapPos();
+    return ImGui::GetCursorScreenPos().y + 10*sc;
+}
+
 // In an empty transcript while nothing is set up (nosetup), in place of
 // any greeting: what is missing, and a button to the Add endpoint
 // dialog. Someone just starting needs that before anything else.
 static void drawsetup(Gui *g, ImVec2 wpos, f32 winh, f32 width)
 {
+    width = width<1 ? 1 : width;
     f32   sc   = g->scale;
     f32   wrap = width<480*sc ? width : 480*sc;
     Arena a    = g->frame;
@@ -6366,7 +6411,8 @@ static void drawsetup(Gui *g, ImVec2 wpos, f32 winh, f32 width)
         docset(g->setupdoc, clone(&g->perm, md));
     }
     f32 x = wpos.x + (width - wrap)/2;
-    ImGui::SetCursorScreenPos(v2(x, wpos.y + winh/3));
+    f32 y = drawbrandhead(g, v2(x, wpos.y + winh/8), wrap);
+    ImGui::SetCursorScreenPos(v2(x, y));
     Str link = drawdoc(g, a, g->setupdoc, "##setup", "Set up", wrap);
     if (link.len) {
         followlink(g, a, link);
@@ -6400,10 +6446,10 @@ static u8 const greetingmd[] = {
 #  pragma clang diagnostic pop
 #endif
 
-// The Community Edition's greeting, assets/greeting.md, in an empty
-// transcript: drawn here alone, never an event of the session, so no
-// model, export or engine sees it. The itch.io builds leave the
-// transcript blank.
+// The welcome of an empty transcript once a model is set up: Parnote's
+// head (drawbrandhead), then assets/greeting.md, where to begin. Drawn
+// here alone, never an event of the session, so no model, export or
+// engine sees it. The itch.io builds leave the transcript blank.
 static void drawgreeting(Gui *g, ImVec2 wpos, f32 winh, f32 width)
 {
     f32 sc   = g->scale;
@@ -6412,7 +6458,9 @@ static void drawgreeting(Gui *g, ImVec2 wpos, f32 winh, f32 width)
         g->greeting = newdocview(&g->perm, g->os, g->vcache);
         docset(g->greeting, {(u8 *)greetingmd, countof(greetingmd)});
     }
-    ImGui::SetCursorScreenPos(v2(wpos.x + (width - wrap)/2, wpos.y + winh/3));
+    f32 x = wpos.x + (width - wrap)/2;
+    f32 y = drawbrandhead(g, v2(x, wpos.y + winh/5), wrap);
+    ImGui::SetCursorScreenPos(v2(x, y));
     Str link = drawdoc(g, g->frame, g->greeting, "##greeting", "Welcome", wrap);
     if (link.len) {
         followlink(g, g->frame, link);
@@ -19685,6 +19733,9 @@ static void drawlayoutmenu(Gui *g, Arena scratch)
             DockLayout l = dockpreset(i);
             picklayout(g, &l);
         }
+        if (i == PRESET_CONTRIBUTOR) {
+            ImGui::Separator();  // the workspaces, then the plain layouts
+        }
     }
     if (g->layouts.len) {
         ImGui::Separator();
@@ -19829,15 +19880,15 @@ static void drawmenubar(Gui *g)
     }
     Arena a = g->frame;
 
+    // Left to right: the mark, the menus (Session, Edit, View, Help),
+    // the workspaces, the status pills, and the latest error at the right
+    parnote_drawbrand(g);
+
+    // New things first, then finding one, then what applies to the
+    // session shown, with what cannot be undone apart, and Quit last
     b32 menu = ImGui::BeginMenu("Session");
     itemrect(g, RECT_SESSMENU);
     if (menu) {
-        if (ImGui::MenuItem("Go to...", cmdkey(g, &a, "K"))) {
-            palopen(g);
-        }
-        itemnamed(g, "menu Go to");
-        itemtip("Find a session by its title, folder or group, or a layout, pane, setting or Help topic");
-        ImGui::Separator();
         b32 add = ImGui::MenuItem("New session...", cmdkey(g, &a, "N"), false, cannew(g));
         itemrect(g, RECT_NEWBTN);
         itemtip("Start a session in a working directory");
@@ -19862,10 +19913,12 @@ static void drawmenubar(Gui *g)
             fileaskopen(g, a);
         }
         itemnamed(g, "menu open file");
-        if (menutip(g, &a, "Empty Trash...", emptywhy(g),
-                    "Remove every session in the Trash for good now, once you confirm")) {
-            askempty(g);
+        ImGui::Separator();
+        if (ImGui::MenuItem("Go to...", cmdkey(g, &a, "K"))) {
+            palopen(g);
         }
+        itemnamed(g, "menu Go to");
+        itemtip("Find a session by its title, folder or group, or a layout, pane, setting or Help topic");
         ImGui::Separator();
         // What the shown session's turn waits for, as Cmd+B moves it
         if (ImGui::MenuItem(bglabel, cmdkey(g, &a, "B"), false, canbackground(g->sess))) {
@@ -19895,6 +19948,11 @@ static void drawmenubar(Gui *g)
             ImGui::MenuItem("New terminal tab", cstr0(&a, termkey(g, &a, 1)));
             ImGui::MenuItem("Close");
             ImGui::EndDisabled();
+        }
+        ImGui::Separator();
+        if (menutip(g, &a, "Empty Trash...", emptywhy(g),
+                    "Remove every session in the Trash for good now, once you confirm")) {
+            askempty(g);
         }
         ImGui::Separator();
         char const *setkey = cmdkey(g, &a, ",");  // before a is copied
@@ -19981,14 +20039,28 @@ static void drawmenubar(Gui *g)
         // Layouts first, the quickest to reach, then the panes
         drawlayoutmenu(g, k);
         ImGui::Separator();
-        for (i32 i = 0; i < PANE_COUNT; i++) {
-            if (!paneoffered(i)) {
-                continue;
-            } else if (i == PANE_HELP) {
+        // The panes by what they are for, a line between: the session's,
+        // the tools', Parnote's in the order of a swap (Swap, the Maker
+        // it trades with, the nodes' Telemetry, the Inspector), then
+        // Settings and Help
+        static i32 const order[] = {
+            PANE_SESSIONS, PANE_TRANSCRIPT, PANE_PROMPT, PANE_TODO, PANE_PLAN, PANE_CHANGES, -1,
+            PANE_JOBS, PANE_LOG, PANE_TERMINAL, PANE_FILES, PANE_PERMISSIONS, PANE_HOSTS, -1,
+            PANE_SWAP, PANE_MAKER, PANE_TELEMETRY, PANE_INSPECTOR, -1,
+            PANE_SETTINGS, PANE_HELP, PANE_METRICS,
+        };
+        static_assert(countof(order) == PANE_COUNT + 3);
+        for (i32 n = 0; n < countof(order); n++) {
+            i32 i = order[n];
+            if (i < 0) {
                 ImGui::Separator();
+                continue;
+            } else if (!paneoffered(i)) {
+                continue;
             }
             bool        on  = g->panes[i];
-            char const *key = i==PANE_SETTINGS ? cmdkey(g, &a, ",") : 0;
+            char const *key = i==PANE_SETTINGS ? cmdkey(g, &a, ",") :
+                              i==PANE_HELP     ? (g->mac ? "Cmd+?" : "F1") : 0;
             if (ImGui::MenuItem(panenames[i], key, &on)) {
                 if (on) {
                     navjump(g);
@@ -20085,7 +20157,7 @@ static void drawmenubar(Gui *g)
             navjump(g);
             setpane(g, PANE_HELP, 1);
         }
-        if (ImGui::MenuItem("About Prospero")) {
+        if (ImGui::MenuItem("About Parnote Studio")) {
             g->openabout = 1;
         }
         ImGui::EndMenu();
@@ -20140,13 +20212,24 @@ static void drawdialogs(Gui *g)
     }
 
     if (g->openabout) {
-        ImGui::OpenPopup("About Prospero");
+        ImGui::OpenPopup("About Parnote Studio");
         g->openabout = 0;
     }
-    if (ImGui::BeginPopupModal("About Prospero", 0, ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (ImGui::BeginPopupModal("About Parnote Studio", 0, ImGuiWindowFlags_AlwaysAutoResize)) {
         b32 enter = modalenter();
-        ImGui::TextUnformatted("Prospero " PROSPERO_VERSION PROSPERO_DESCRIBE);
-        ImGui::TextUnformatted("A coding harness: the agent's turns, tools and sessions.");
+        f32    mark = 40*sc;
+        ImVec2 at   = ImGui::GetCursorScreenPos();
+        parnote_mark(ImGui::GetWindowDrawList(), at, mark);
+        ImGui::Dummy(v2(mark, mark));
+        ImGui::SameLine(0, 12*sc);
+        ImGui::BeginGroup();
+        ImGui::TextUnformatted("Parnote Studio " PROSPERO_VERSION PROSPERO_DESCRIBE);
+        ImGui::TextDisabled("A keyless cockpit for parnote-walletd, on the Prospero coding harness.");
+        ImGui::EndGroup();
+        ImGui::Spacing();
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 520*sc);
+        ImGui::TextUnformatted(parnote_tagline);
+        ImGui::PopTextWrapPos();
         ImGui::Spacing();
         ImGui::SeparatorText("Third-party software");
         ImGui::BulletText("Dear ImGui: Copyright 2014 Omar Cornut (MIT)");

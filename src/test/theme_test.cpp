@@ -216,21 +216,21 @@ static void test_theme(Test *t)
         expect(t, "theme.build.link", istr(&a, p.link), istr(&a, rgb(0xaa, 0xbb, 0xcc)));
         expect(t, "theme.build.text", istr(&a, p.text), istr(&a, themedark.text));
         expect(t, "theme.build.btn", istr(&a, p.btn), istr(&a, rgb(0x40, 0x50, 0x60)));
-        // dark's button is (36,69,110), its hover (46,88,140): +10,+19,+30
+        // dark's button is (36,55,47), its hover (46,70,60): +10,+15,+13
         expect(t, "theme.build.btnhover", istr(&a, p.btnhover),
-               istr(&a, rgb(0x40+10, 0x50+19, 0x60+30)));
-        // and pressed (30,62,104): -6,-7,-6
+               istr(&a, rgb(0x40+10, 0x50+15, 0x60+13)));
+        // and pressed (30,45,40): -6,-10,-7
         expect(t, "theme.build.btnpress", istr(&a, p.btnpress),
-               istr(&a, rgb(0x40-6, 0x50-7, 0x60-6)));
+               istr(&a, rgb(0x40-6, 0x50-10, 0x60-7)));
         expect(t, "theme.build.onhover", istr(&a, p.btnonhover), istr(&a, rgb(0x65, 0x43, 0x21)));
         // A field and a scrollbar shade as a button does; unchanged, not
         expect(t, "theme.build.framehover", istr(&a, p.framehover), istr(&a, themedark.framehover));
         Palette f = themebuild("dark", [](Str key) {
             return key=="field" ? Str("#203040") : key=="field_active" ? Str("#010203") : Str{};
         });
-        // dark's field is (30,47,74), its hover (48,64,79): +18,+17,+5
+        // dark's field is (34,39,35), its hover (38,52,46): +4,+13,+11
         expect(t, "theme.build.fieldhover", istr(&a, f.framehover),
-               istr(&a, rgb(0x20+18, 0x30+17, 0x40+5)));
+               istr(&a, rgb(0x20+4, 0x30+13, 0x40+11)));
         expect(t, "theme.build.fieldactive", istr(&a, f.frameactive), istr(&a, rgb(1, 2, 3)));
 
         // A tool's output follows code unless set itself

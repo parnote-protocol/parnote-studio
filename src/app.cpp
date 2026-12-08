@@ -13486,6 +13486,8 @@ static void drawparnote_swap(Gui *);
 static void drawparnote_inspector(Gui *);
 static void parnote_poll_tick(Gui *);
 static void parnote_drawtopbar(Gui *, Arena);
+static void parnote_drawbrand(Gui *);
+static void parnote_mark(ImDrawList *, ImVec2, f32);
 
 #include "parnote_plot.h"
 #include "ime.cpp"
@@ -26433,9 +26435,9 @@ static DriveOp a11yops[] = {
     {OP_A11Y, 0, 0, 0, 0, "ns posted AXMenuOpened 1"},
     {OP_A11Y, 0, 0, 0, 0, "ns parent AXMenuBarItem AXMenu Help"},
     {OP_A11Y, 0, 0, 0, 0, "ns attr AXSelected 1 AXMenuBarItem Help"},
-    {OP_A11Y, 0, 0, 0, 0, "ns parent AXMenu AXMenuItem About Prospero"},
-    {OP_A11Y, 0, 0, 0, 0, "ns can AXPress AXMenuItem About Prospero"},
-    {OP_A11Y, 0, 0, 0, 0, "ns hit AXMenuItem About Prospero"},
+    {OP_A11Y, 0, 0, 0, 0, "ns parent AXMenu AXMenuItem About Parnote Studio"},
+    {OP_A11Y, 0, 0, 0, 0, "ns can AXPress AXMenuItem About Parnote Studio"},
+    {OP_A11Y, 0, 0, 0, 0, "ns hit AXMenuItem About Parnote Studio"},
     {OP_A11Y, 0, 0, 0, 0, "ns focus AXMenuItem Help"},
     {OP_A11Y, 0, 0, 0, 0, "logged Window accessibilityFocusedUIElement -> <ProsperoAxElement"},
     // Then "Click View", as the trial's next: Help's closes and View's
@@ -33193,13 +33195,18 @@ static i32 detachgui(Gui *g, Arena scratch, Str *args, i32 nargs, Str here)
 // and then the symbol subsets, code on the subsets, each fallback merged
 // into the face before it with the face's own flags (synthetic bold and
 // oblique), so that a symbol in bold prose is bold. Glyphs share the
-// first font's baseline, which the loader aligns them on.
+// first font's baseline, which the loader aligns them on. Code's font is
+// drawn larger within its line (fontmonoscale), its em as large as
+// prose's, wherever it is: its own faces, and prose's fallback.
 static ImFont *addfont(Str data, i32 flags, b32 merge)
 {
     ImFontConfig cfg;
     cfg.FontDataOwnedByAtlas = 0;
     cfg.FontLoaderFlags      = (u32)flags;
     cfg.MergeMode            = merge != 0;
+    if (data.data == fontmono().data) {
+        cfg.ExtraSizeScale = fontmonoscale();
+    }
     return ImGui::GetIO().Fonts->AddFontFromMemoryTTF(
         (void *)data.data, (i32)data.len, 15, &cfg
     );

@@ -309,6 +309,19 @@ static f32 fontlineems(Str file, iz dir)
     return hhea.len && upem && asc>desc ? (f32)(asc - desc)/(f32)upem : 0;
 }
 
+// How much larger code's font is drawn than its size asks, so that its
+// em is as large as prose's. ImGui sizes a font by its line height, and
+// JetBrains Mono's is taller in ems than Roboto's (1.32 to 1.17), so at
+// one size its letters came out an eighth smaller than the prose around
+// them: code blocks, tool output and the terminal read as small print.
+// The line's height and baseline stay as the size asked.
+static f32 fontmonoscale()
+{
+    f32 prose = fontlineems(fontroboto(), 0);
+    f32 mono  = fontlineems(fontmono(), 0);
+    return prose>0 && mono>prose ? mono/prose : 1;
+}
+
 // Whether FreeType can draw a face: TrueType or CFF outlines. Not, say,
 // Apple's HVF (an hvgl table), which macOS's PingFang has.
 static b32 fontdrawable(Str file, iz dir)

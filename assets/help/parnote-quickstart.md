@@ -25,9 +25,16 @@ shows its shortcut.
 View, Layout lists the same workspaces, plus the upstream Standard,
 Compact and Focus layouts.
 
+## The status pills
+
+Three pills follow the workspace buttons, each a colored dot and a label,
+in the order each depends on the one before: `walletd` (the local IPC
+connection), `Tor (arti)` (walletd's Tor) and `ZPH` (the two Zephyr
+nodes). A click on any of them opens the pane that explains it.
+
 ## The node pill
 
-The pill after the workspace buttons reads `ZPH: SYNCED` when Node A and
+The `ZPH` pill reads `ZPH: SYNCED` when Node A and
 Node B agree on height and top block hash, `ZPH: DIVERGED` when they
 disagree, `ZPH: WAITING` or `ZPH: DEGRADED` while a node has not
 answered, `ZPH: TOR DOWN` while walletd's Tor is not READY,
@@ -62,7 +69,7 @@ off.
 
 ## The Tor pill
 
-The second pill reads `Tor (arti): READY` (green) when walletd's Tor is
+The `Tor (arti)` pill reads `Tor (arti): READY` (green) when walletd's Tor is
 up, `BOOTSTRAPPING` (amber) while it starts, `BLOCKED` (red) when it is
 down, which walletd never works around in the clear, and `NO WALLETD`
 (dim) without walletd. Only walletd's `net.state` feeds it. Click it for
