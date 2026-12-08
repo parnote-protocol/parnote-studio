@@ -1,169 +1,84 @@
 # Parnote Studio
 
-Parnote Studio is a native desktop cockpit for Parnote Takers, Makers and
-protocol contributors. It puts the swap flow, live dual-daemon Zephyr
-telemetry, a per-swap inspector and an optional local AI assistant in one
-window, while the keys stay in a separate process.
+**Native cross-chain atomic swaps. No bridge, no wrapped tokens, no custodian, no shared vault. Execute or refund. Open source.**
 
-- **Process-isolated `parnote-walletd`.** Studio holds no key and signs
-  nothing. [`parnote-walletd`][walletd], a standalone daemon, holds the
-  keystore, owns all swap network traffic and talks to Studio over a local
-  socket checked by peer credentials. Studio can prepare a spend; only
-  walletd's own out-of-band confirmer (its dialog or its terminal, where
-  you type a 6-digit code) can approve one. The socket has no confirm
-  method.
-- **Strict fail-closed `arti` Tor transport.** Every byte walletd sends
-  leaves through an embedded `arti` Tor client. When Tor is not `READY`,
-  walletd refuses with `E_TOR_DOWN` and makes no network call; there is no
-  clear-net fallback. Studio itself makes no request to a node, mirror or
-  maker: its panes show only walletd's answers.
-- **Live dual-daemon telemetry and swap inspector.** Telemetry compares
-  Zephyr Node A and Node B block by block (height and top block hash) and
-  checks the pool mirror, as walletd observes them over Tor. The
-  Inspector shows each intent's timeline, the escrow's progression
-  (`Open`, `Ready`, `Claimed`, `Refunded`, `Punished`, `Cancelled`,
-  `Settled`) with its Solana signatures, Zephyr transaction ids and
-  deadlines, and the signed `OriginReceipt`, verified by walletd before
-  and after export.
-- **Optional local AI assistant.** A coding agent for protocol work,
-  backed by a built-in local model, an API key for a hosted service, or a
-  local `llama.cpp` server. The agent never reaches the wallet: walletd's
-  files sit under a path the agent cannot read or write, no agent tool
-  talks to walletd, and the desktop tool is off while a wallet session is
-  open.
+Parnote Studio is a thin, keyless C++20 / Dear ImGui desktop cockpit for Takers, Makers and protocol contributors.
+It talks over local IPC to the process-isolated [`parnote-walletd`][walletd], which holds the keys and reaches the network only over Tor. An optional sandboxed local AI assistant is built in.
+
+## Security model
+
+- **Keyless UI.** Studio holds no keys and signs nothing. walletd owns the keystore and all swap traffic. It serves Studio over a local socket that checks peer credentials.
+- **Out-of-band approval.** Studio can prepare a spend, but only walletd's own confirmer can approve it: its dialog, or its terminal where you type a 6-digit code. The socket has no confirm method.
+- **Fail-closed Tor.** walletd sends all traffic through an embedded `arti` client. When Tor is not `READY` it returns `E_TOR_DOWN`, and there is no clear-net fallback. Studio itself never contacts a node, mirror or maker.
+- **Sandboxed assistant.** The agent cannot read or write walletd's files and has no tool that talks to walletd. Its desktop tool is off while a wallet session is open.
+
+## Features
+
+- **Swap flow.** Studio recomputes walletd's summary digest and confirm code itself, and shows nothing if they disagree.
+- **Dual-daemon telemetry.** Compares Zephyr Node A and Node B block by block (height and top block hash) and checks the pool mirror, as walletd sees them over Tor.
+- **Inspector.** Shows each intent's timeline and its escrow state (`Open`, `Ready`, `Claimed`, `Refunded`, `Punished`, `Cancelled`, `Settled`). It also lists Solana signatures, Zephyr tx ids and deadlines, plus the signed `OriginReceipt`, which walletd verifies before and after export.
 
 ## Status
 
-Devnet preview, Linux first. The swap flow targets the Parnote Devnet
-deployment. Windows and macOS support (including the Windows named-pipe
-transport of walletd) is planned for Milestone 3; the platform code for
-them is present but gated.
+Devnet preview, Linux first. The Windows and macOS code is present but gated.
 
-## Building on Linux
+## Build (Linux)
 
-Requirements: CMake 3.25 or later, Ninja, and Clang 19 or later (a C++20
-compiler with `#embed`). Dear ImGui, ImPlot, SDL3, FreeType, md4c, Mbed
-TLS, cpp-httplib and Wuffs are fetched at configure time, each pinned by
-URL and SHA-256. SDL3 loads X11, Wayland and GL at run time.
+Requires CMake, Ninja and a Clang with C++20 and `#embed`. All dependencies are fetched at configure time and pinned by URL and SHA-256.
 
-    $ cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
-    $ cmake --build build
-    $ ctest --test-dir build --output-on-failure
+```sh
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
 
-The program is `build/parnote-studio`. To use the system's SDL3 (3.4 or
-later), FreeType (2.14 or later) and Mbed TLS (3.6) instead of fetching
-them, add `-DPROSPERO_DEPS=LOCAL`. [Building](docs/building.md) covers
-offline builds, the headless engine and cross-compiling.
+The binary is `build/parnote-studio`. To use the system's SDL3, FreeType and Mbed TLS, add `-DPROSPERO_DEPS=LOCAL`. For offline, headless and cross builds, see [Building](docs/building.md).
 
-## Running with `parnote-walletd`
+## Run with `parnote-walletd`
 
-Build walletd from the [`parnote`][parnote] repository (`walletd/`,
-`cargo build --release`), create its keystore once, then serve it on
-Devnet:
+Build walletd from [`parnote`][parnote] (`walletd/`, `cargo build --release`), then:
 
-    $ parnote-walletd init
-    $ parnote-walletd serve --network devnet --allow-devnet-https-over-tor \
-          --confirmer hook --unlock-tty
+```sh
+parnote-walletd init
+parnote-walletd serve --network devnet --allow-devnet-https-over-tor \
+      --confirmer hook --unlock-tty
+./build/parnote-studio
+```
 
-`--allow-devnet-https-over-tor` lets walletd reach the Devnet services
-(the maker API and both Zephyr daemons) over HTTPS through a Tor exit;
-Mainnet endpoints are onion services only. `--confirmer hook` runs
-walletd's own desktop dialog for every spend confirmation. walletd's
-policy, node and maker endpoints live in
-`~/.local/share/parnote/walletd/walletd.json`; its socket is
-`~/.local/share/parnote/run/walletd.sock`. To execute swaps, walletd
-also needs Solana RPC legs from two independent operators (`solana_rpc`)
-and the operator's `zephyr-wallet-rpc` processes (`zephyr_wallet_rpc`,
-`zephyr_ephemeral_wallet_rpc`); without them Telemetry, quotes and
-Prepare still work and a confirmed swap stops with a typed reason. The
-[walletd README][walletd] lists every key.
+- **Config:** `~/.local/share/parnote/walletd/walletd.json`. **Socket:** `~/.local/share/parnote/run/walletd.sock`.
+- **Swap execution** also needs `solana_rpc` from two independent operators, plus `zephyr_wallet_rpc` and `zephyr_ephemeral_wallet_rpc`. Without them, telemetry, quotes and Prepare still work. The [walletd README][walletd] lists every key.
+- **Prepare** stays off, with the reason shown, until walletd is connected and unlocked and Tor is `READY`. Intents expire after 120 seconds.
+- **Receipts** can be verified offline with `parnote-walletd verify-receipt FILE --pubkey HEX`.
 
-Start `build/parnote-studio`. It connects to walletd when it starts and
-again while a Parnote pane is open. The top bar shows two pills: the
-Zephyr node state (`ZPH: SYNCED`, `DIVERGED`, `TOR DOWN`, `NO WALLETD`
-and so on) and Tor (`Tor (arti): READY`, `BOOTSTRAPPING`, `BLOCKED`).
-Prepare stays off, with the reason shown, while walletd is not
-connected, its wallet is locked, or Tor is not `READY`.
+**Shortcuts:** `Ctrl+1`, `Ctrl+2` and `Ctrl+3` open the Taker, Maker and Contributor workspaces. `F1` opens Help and `Ctrl+K` opens the command palette. On macOS, use `Cmd` instead of `Ctrl`.
 
-A swap goes like this:
+## Optional local model
 
-1. Swap pane: pick a pair, a direction and an amount, then Prepare Swap.
-   walletd fetches the maker's firm quote over Tor, checks it against its
-   policy and both Zephyr nodes, and returns a summary and a 6-digit
-   confirm code.
-2. Studio recomputes the summary digest and the code itself and shows
-   nothing if either disagrees with walletd's.
-3. Approve in walletd's confirmer by typing the code. Intents expire
-   after 120 seconds.
-4. Follow the escrow in the Swap pane and the Inspector, then export the
-   `OriginReceipt`. `parnote-walletd verify-receipt FILE --pubkey HEX`
-   verifies it offline against the device key pinned at pairing.
+The Parnote panes work without a model. To use one, pick an option:
 
-## Keyboard shortcuts
+1. **Built-in:** a small quantized Gemma model that runs on the CPU. The download is pinned by SHA-256. It needs AVX2 or arm64 dotprod and about 6 GB of RAM.
+2. **API key:** any service that speaks OpenAI Chat Completions, OpenAI Responses or Anthropic Messages. Keys are read from an env var or a file and are never written to the config.
+3. **Local `llama-server`:** found by its URL.
 
-| Keys | Action |
-| :--- | :--- |
-| `Ctrl+1` | Taker workspace: Swap, with Telemetry over the Inspector |
-| `Ctrl+2` | Maker workspace: Maker book and charts, with Telemetry and the Inspector |
-| `Ctrl+3` | Contributor workspace: the coding workspace, with Telemetry and the Inspector |
-| `F1` | Help, including the Parnote quick start and security model |
-| `Ctrl+K` | Go to a session, layout, pane, setting or Help section |
+Review what any model writes before acting on it.
 
-On macOS, `Cmd` takes the place of `Ctrl`.
+## Docs
 
-## Setting up a model
-
-The assistant is optional; the Parnote panes work without it. Three ways
-to give it a model:
-
-1. **Built-in local model.** A quantized Gemma 4 E2B (about 3.4 GB) that
-   runs on the processor inside the window: no server, no account, no
-   GPU. The empty transcript offers the download, which is checked
-   against a pinned SHA-256. It needs AVX2 (x86-64) or the arm64 dot
-   product instructions and about 6 GB of memory, and it is far slower
-   and less capable than a hosted model.
-2. **An API key** for a hosted service that speaks the OpenAI Chat
-   Completions, OpenAI Responses or Anthropic Messages API. Keys are read
-   from an environment variable or a file, never written into the
-   configuration.
-3. **A local `llama.cpp` server** (`llama-server`), found by its URL.
-
-Help, AI models, has the details. Review what any model writes before
-acting on it.
-
-## Documentation
-
-- [Usage](docs/usage.md): running it, sessions, the GUI and the command
-  line
-- [Configuration](docs/configuration.md): the configuration file,
-  endpoints, models, roles, skills and MCP servers
-- [Desktop control](docs/desktop.md): the agent's desktop tool
-- [Remote and background hosts](docs/remote.md)
-- [Building](docs/building.md)
-- [Development](docs/development.md): tests and evals
-
-Parnote Studio also carries its own documentation under Help.
+- [Usage](docs/usage.md) · [Configuration](docs/configuration.md) · [Desktop control](docs/desktop.md) · [Remote hosts](docs/remote.md) · [Building](docs/building.md) · [Development](docs/development.md)
+- In-app: press `F1` for Help, which includes the security model.
 
 ## Links
 
-- Protocol repository: <https://github.com/parnote-protocol/parnote>
-- Project site: <https://parnote.org>
-- Security disclosures: report vulnerabilities privately to
-  `security@parnote.org`. Please do not open public issues for them.
+- Protocol: <https://github.com/parnote-protocol/parnote>
+- Site: <https://parnote.org>
+- Security: report vulnerabilities privately to `security@parnote.org`. Do not open public issues for them.
 
 ## Attribution and license
 
-Parnote Studio is built on [`skeeto/prospero`][prospero], a native ImGui
-coding harness released into the public domain under the
-[Unlicense](UNLICENSE). The Parnote panes, the walletd client and the
-Parnote branding are additions to it, under the same terms.
+Parnote Studio is built on [`skeeto/prospero`][prospero], a native ImGui coding harness released into the public domain under the [Unlicense](UNLICENSE). The Parnote panes, the walletd client and the Parnote branding are additions under the same terms.
 
-The program includes third-party code under its own licenses: Dear
-ImGui (MIT), ImPlot (MIT), FreeType (FTL), md4c (MIT), SDL3 (zlib),
-cpp-httplib (MIT), Mbed TLS (Apache-2.0) and Wuffs (Apache-2.0 or MIT).
-The built-in model's network, `src/gemma.cpp`, is derived from gemma4.c
-and stays under its MIT license.
+Third-party code keeps its own license: Dear ImGui (MIT), ImPlot (MIT), FreeType (FTL), md4c (MIT), SDL3 (zlib), cpp-httplib (MIT), Mbed TLS (Apache-2.0) and Wuffs (Apache-2.0 or MIT). The built-in model's network, `src/gemma.cpp`, is derived from gemma4.c and stays under its MIT license.
 
 [walletd]: https://github.com/parnote-protocol/parnote/tree/main/walletd
 [parnote]: https://github.com/parnote-protocol/parnote
