@@ -1254,10 +1254,6 @@ static void testcfgjson(Test *t)
         "container//images=*\n"
         "container//list=always*\n"
         "container//subagents=true*\n"
-        "parnote//node_a_url=https://zph-dev.parnote.org*\n"
-        "parnote//node_b_url=https://zph-dev-b.parnote.org*\n"
-        "parnote//mirror_url=https://mirror-dev.parnote.org*\n"
-        "parnote//maker_url=https://maker-dev.parnote.org*\n"
         "parnote//poll_seconds=10*\n");
 
     Json *schema = jsonget(j, "schema");

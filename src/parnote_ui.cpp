@@ -1,7 +1,8 @@
-// Parnote Studio panes (Telemetry, Maker, Swap, Inspector), their async
-// polling, the top bar's node and Tor pills, and the walletd connection
-// (parnote_ipc.cpp) behind the Swap and Inspector panes and the engine's
-// wallet lock. Zero STL, zero implot.h (calls C-ABI functions from
+// Parnote Studio panes (Telemetry, Maker, Swap, Inspector), their
+// requests to walletd (Studio's only source for nodes, mirror and maker:
+// it makes no network request of its own), the top bar's node and Tor
+// pills, and the walletd connection (parnote_ipc.cpp) behind every pane
+// and the engine's wallet lock. Zero STL, zero implot.h (calls C-ABI functions from
 // parnote_plot.h).
 
 static void parnote_ui_ensure(Gui *g)
@@ -21,12 +22,6 @@ static void parnote_ui_ensure(Gui *g)
     parnote_copy_cstr(g->parnote.swap_slippage, sizeof(g->parnote.swap_slippage), "100");
 }
 
-static Str parnote_cfg_url(Gui *g, char const *key, char const *dflt)
-{
-    Str v = g->config ? trim(cfgget(g->config, "parnote", "", parnote_cstr(key), 0)) : Str{};
-    return v.len ? v : parnote_cstr(dflt);
-}
-
 static i64 parnote_cfg_poll_us(Gui *g)
 {
     Str v = g->config ? trim(cfgget(g->config, "parnote", "", "poll_seconds", 0)) : Str{};
@@ -36,170 +31,52 @@ static i64 parnote_cfg_poll_us(Gui *g)
     return sec * 1000000;
 }
 
-static Str parnote_join_url(Arena *a, Str base, Str path)
+// The escrow tag of the Swap pane's pair (zephyr:ZPH and so on), which
+// maker.market asks about.
+static Str parnote_market_asset(Gui *g, Arena *a)
 {
-    while (base.len > 0 && base[base.len - 1] == '/') {
-        base.len--;
-    }
-    return concat(a, base, path);
-}
-
-static void parnote_start_get(Gui *g, Arena scratch, i32 slot_idx, Str url)
-{
-    ParnoteHttpSlot *sl = &g->parnote.slots[slot_idx];
-    if (sl->http || !url.len) {
-        return;
-    }
-    if (!sl->buf) {
-        sl->cap = 1 << 16;
-        sl->buf = alloc<u8>(&g->perm, sl->cap);
-        if (!sl->buf) {
-            sl->cap = 0;
-            return;
-        }
-    }
-    sl->len    = 0;
-    sl->status = 0;
-    HttpReq r  = {};
-    r.method    = "GET";
-    r.url       = url;
-    r.connectms = 5000;
-    r.readms    = 10000;
-    r.maxbytes  = sl->cap;
-    r.mbox      = g->tasks;
-    r.id        = sl->id = ++g->nextid;
-    sl->http    = os_http(g->os, &r, scratch);
-}
-
-static void parnote_start_polls(Gui *g, Arena scratch)
-{
-    if (g->enginekind == ENGINE_FAKE) {
-        return;
-    }
-    if (g->parnote.vis_telemetry) {
-        Str a_base = parnote_cfg_url(g, "node_a_url", "https://zph-dev.parnote.org");
-        Str b_base = parnote_cfg_url(g, "node_b_url", "https://zph-dev-b.parnote.org");
-        Str m_base = parnote_cfg_url(g, "mirror_url", "https://mirror-dev.parnote.org");
-        Str a_url  = parnote_join_url(&scratch, a_base, "/get_info");
-        Str b_url  = parnote_join_url(&scratch, b_base, "/get_info");
-        Str m_url  = parnote_join_url(&scratch, m_base, "/health");
-        parnote_start_get(g, scratch, PARNOTE_HTTP_NODE_A, a_url);
-        parnote_start_get(g, scratch, PARNOTE_HTTP_NODE_B, b_url);
-        parnote_start_get(g, scratch, PARNOTE_HTTP_MIRROR, m_url);
-    }
-    if (g->parnote.vis_maker || g->parnote.vis_swap) {
-        Str mk_base = parnote_cfg_url(g, "maker_url", "https://maker-dev.parnote.org");
-        Str ann_url = parnote_join_url(&scratch, mk_base, "/announcement");
-        Str quo_url = parnote_join_url(&scratch, mk_base, "/quote/indicative");
-        parnote_start_get(g, scratch, PARNOTE_HTTP_ANNOUNCE, ann_url);
-        parnote_start_get(g, scratch, PARNOTE_HTTP_QUOTE, quo_url);
-    }
+    i32 pair = g->parnote.swap_pair;
+    pair = pair<0 || pair>=countof(parnote_swap_assets) ? 0 : pair;
+    return concat(a, "zephyr:", parnote_cstr(parnote_swap_assets[pair]));
 }
 
 static void parnote_wd_tick(Gui *g);
 
+// Studio's polls are walletd requests, never HTTP: telemetry.nodes while
+// Telemetry shows, maker.market while Maker or Swap shows, and status
+// (for its balances) while Swap shows, each one in flight at most, on
+// the poll_seconds cadence and only while walletd is READY. walletd
+// fetches each over Tor or refuses (E_TOR_DOWN): nothing here can reach
+// the clear net. With no Parnote pane shown, or no walletd, no timer is
+// set.
 static void parnote_poll_tick(Gui *g)
 {
     parnote_ui_ensure(g);
     parnote_wd_tick(g);
-    if (!g->parnote.vis_telemetry && !g->parnote.vis_maker && !g->parnote.vis_swap) {
+    ParnoteUi      *p = &g->parnote;
+    ParnoteWalletd *w = &p->wd;
+    if (!p->vis_telemetry && !p->vis_maker && !p->vis_swap) {
         return;
     }
-    if (g->enginekind == ENGINE_FAKE) {
+    if (g->enginekind==ENGINE_FAKE || w->phase!=PWD_READY) {
         return;
     }
     i64 interval = parnote_cfg_poll_us(g);
-    if (!g->parnote.next_poll || g->sched.now >= g->parnote.next_poll) {
+    if (!p->next_poll || g->sched.now >= p->next_poll) {
         Arena a = g->frame;
-        parnote_start_polls(g, a);
-        g->parnote.next_poll = g->sched.now + interval;
-    }
-    schedat(&g->sched, g->parnote.next_poll, DUE_APP);
-}
-
-static void parnote_http_record(Gui *g, Record r)
-{
-    for (i32 i = 0; i < PARNOTE_HTTP_COUNT; i++) {
-        ParnoteHttpSlot *sl = &g->parnote.slots[i];
-        if (!sl->http || r.id != (u64)sl->id) {
-            continue;
+        if (p->vis_telemetry) {
+            parnote_wd_telemetry(w, g->os, a);
         }
-        if (r.type == HTTP_HEAD) {
-            sl->status = get32(r.data);
-        } else if (r.type == HTTP_BODY && sl->buf) {
-            iz room = sl->cap - sl->len;
-            iz n    = r.data.len < room ? r.data.len : room;
-            if (n > 0) {
-                __builtin_memcpy(sl->buf + sl->len, r.data.data, (uz)n);
-                sl->len += n;
-            }
-        } else if (r.type == HTTP_DONE) {
-            os_httpfree(g->os, sl->http);
-            sl->http = 0;
-            i32 err  = r.data.len >= 4 ? get32(r.data) : HTTP_ECONNECT;
-            Str msg  = r.data.len > 4 ? cuthead(r.data, 4) : Str("request failed");
-            Str body = {sl->buf, sl->len};
-            f64 sec  = (f64)(g->sched.now - g->parnote.start_ticks) / 1000000.0;
-            b32 ok   = err == HTTP_OK && sl->status >= 200 && sl->status < 300;
-            Arena a  = g->frame;
-            switch (i) {
-            case PARNOTE_HTTP_NODE_A:
-                if (ok) {
-                    parnote_parse_getinfo(a, body, &g->parnote.telem.node_a);
-                    g->parnote.telem.node_a.updated_us = g->sched.now;
-                    parnote_push_heights(&g->parnote.telem, sec);
-                } else {
-                    g->parnote.telem.node_a.ok = 0;
-                    parnote_copy_cstr(g->parnote.telem.node_a.err,
-                                      sizeof(g->parnote.telem.node_a.err), msg);
-                }
-                break;
-            case PARNOTE_HTTP_NODE_B:
-                if (ok) {
-                    parnote_parse_getinfo(a, body, &g->parnote.telem.node_b);
-                    g->parnote.telem.node_b.updated_us = g->sched.now;
-                    parnote_push_heights(&g->parnote.telem, sec);
-                } else {
-                    g->parnote.telem.node_b.ok = 0;
-                    parnote_copy_cstr(g->parnote.telem.node_b.err,
-                                      sizeof(g->parnote.telem.node_b.err), msg);
-                }
-                break;
-            case PARNOTE_HTTP_MIRROR:
-                if (ok) {
-                    parnote_parse_mirror_health(a, body, &g->parnote.telem.mirror);
-                    g->parnote.telem.mirror.updated_us = g->sched.now;
-                } else {
-                    g->parnote.telem.mirror.ok = 0;
-                    parnote_copy_cstr(g->parnote.telem.mirror.err,
-                                      sizeof(g->parnote.telem.mirror.err), msg);
-                }
-                break;
-            case PARNOTE_HTTP_ANNOUNCE:
-                if (ok) {
-                    parnote_parse_announcement(a, body, &g->parnote.maker);
-                    g->parnote.maker.updated_us = g->sched.now;
-                } else {
-                    g->parnote.maker.ok = 0;
-                    parnote_copy_cstr(g->parnote.maker.err,
-                                      sizeof(g->parnote.maker.err), msg);
-                }
-                break;
-            case PARNOTE_HTTP_QUOTE:
-                if (ok) {
-                    parnote_parse_quote(a, body, &g->parnote.maker, sec, 1);
-                    g->parnote.maker.updated_us = g->sched.now;
-                } else {
-                    g->parnote.maker.ok = 0;
-                    parnote_copy_cstr(g->parnote.maker.err,
-                                      sizeof(g->parnote.maker.err), msg);
-                }
-                break;
-            }
-            scheddirty(&g->sched);
+        if (p->vis_maker || p->vis_swap) {
+            Str asset = parnote_market_asset(g, &a);
+            parnote_wd_market(w, g->os, a, asset);
         }
-        return;
+        if (p->vis_swap) {
+            parnote_wd_status(w, g->os, a);
+        }
+        p->next_poll = g->sched.now + interval;
     }
+    schedat(&g->sched, p->next_poll, DUE_APP);
 }
 
 static void parnote_torpill(Gui *, Arena);
@@ -207,10 +84,11 @@ static void parnote_torpill(Gui *, Arena);
 // The top bar's Parnote controls, after the menus (drawmenubar): the
 // three workspaces as buttons, the one in use highlighted, each with its
 // Ctrl/Cmd+1 to +3 in its tip, then the dual-node pill and the Tor pill.
-// The node pill only reads what Telemetry last polled: it starts no
-// request of its own (parnote_poll_tick polls only while a Parnote pane
-// is shown), and a click on it shows Telemetry, which then polls. The
-// Tor pill reads only walletd's net.state (parnote_torpill).
+// The node pill only reads walletd's last telemetry.nodes answer: it
+// starts no request of its own (parnote_poll_tick asks walletd only
+// while Telemetry is shown), and a click on it shows Telemetry, which
+// then asks. The Tor pill reads only walletd's net.state
+// (parnote_torpill).
 static void parnote_drawtopbar(Gui *g, Arena scratch)
 {
     parnote_ui_ensure(g);
@@ -247,25 +125,35 @@ static void parnote_drawtopbar(Gui *g, Arena scratch)
     ImGui::PopID();
 
     ImGui::Separator();
-    i32 st  = parnote_pill_state(&g->parnote.telem, g->parnote.vis_telemetry);
+    ParnoteWalletd *wd = &g->parnote.wd;
+    i32 st  = parnote_pill_state(&wd->telem, g->parnote.vis_telemetry, wd->phase!=PWD_OFF);
     u32 col = st==PARNOTE_PILL_SYNCED   ? g->pal->ok :
-              st==PARNOTE_PILL_DIVERGED ? g->pal->bad :
-              st==PARNOTE_PILL_DEGRADED || st==PARNOTE_PILL_WAITING ? g->pal->amber :
+              st==PARNOTE_PILL_DIVERGED || st==PARNOTE_PILL_TORDOWN ? g->pal->bad :
+              st==PARNOTE_PILL_DEGRADED || st==PARNOTE_PILL_WAITING ||
+              st==PARNOTE_PILL_UNCONFIGURED ? g->pal->amber :
               g->pal->dim;
     ImGui::PushStyleColor(ImGuiCol_Text, col);
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
     b32 open = ImGui::SmallButton(parnote_pill_labels[st]);
     ImGui::PopStyleColor(2);
     itemnamed(g, "parnote node pill");
-    itemtip("%s", st==PARNOTE_PILL_IDLE
-        ? "Dual-node Zephyr status. Idle: nothing polls until a Parnote pane "
+    itemtip("%s", st==PARNOTE_PILL_NOWALLETD
+        ? "Dual-node Zephyr status, fed only by walletd over Tor. No walletd is "
+          "connected, so Studio shows no node. Click to open Telemetry."
+        : st==PARNOTE_PILL_IDLE
+        ? "Dual-node Zephyr status. Idle: walletd is asked only while Telemetry "
           "is open. Click to open Telemetry."
+        : st==PARNOTE_PILL_TORDOWN
+        ? "walletd's Tor is not READY: it refused telemetry and made no network call. "
+          "Click for Telemetry."
+        : st==PARNOTE_PILL_UNCONFIGURED
+        ? "walletd has no Node A and Node B configured. Click for Telemetry."
         : st==PARNOTE_PILL_SYNCED
         ? "Node A and Node B agree on height and top block hash. Click for Telemetry."
         : st==PARNOTE_PILL_DIVERGED
         ? "Node A and Node B disagree on height or top block hash. Click for Telemetry."
         : st==PARNOTE_PILL_DEGRADED
-        ? "A node did not answer its last poll. Click for Telemetry."
+        ? "A node did not answer walletd over Tor. Click for Telemetry."
         : "Waiting for both nodes to answer. Click for Telemetry.");
     if (open) {
         setpane(g, PANE_TELEMETRY, 1);
@@ -285,23 +173,58 @@ static void parnote_empty(char const *text)
 static void drawparnote_telemetry(Gui *g)
 {
     parnote_ui_ensure(g);
-    ParnoteTelemetry *t = &g->parnote.telem;
+    ParnoteWalletd   *w = &g->parnote.wd;
+    ParnoteTelemetry *t = &w->telem;
+    Arena             a = g->frame;
 
-    ImGui::TextDisabled("Read-only: two Zephyr nodes and the mirror, compared block by block.");
+    ImGui::TextDisabled("Read-only: walletd compares Node A and Node B block by block and "
+                        "checks the mirror, strictly over arti Tor. Studio sends no request "
+                        "of its own.");
     ImGui::Spacing();
+    if (w->phase != PWD_READY) {
+        ImGui::BeginDisabled();
+    }
     if (ImGui::Button("Refresh##Telem")) {
         g->parnote.next_poll = 0;
+        scheddirty(&g->sched);
     }
-    itemtip("Poll both nodes and the mirror now");
+    if (w->phase != PWD_READY) {
+        ImGui::EndDisabled();
+    }
+    itemtip("Ask walletd for telemetry.nodes now");
     ImGui::SameLine();
-    i32 st  = parnote_pill_state(t, 1);
+    i32 st  = parnote_pill_state(t, 1, w->phase!=PWD_OFF);
     u32 col = st==PARNOTE_PILL_SYNCED   ? g->pal->ok :
-              st==PARNOTE_PILL_DIVERGED ? g->pal->bad : g->pal->amber;
+              st==PARNOTE_PILL_DIVERGED || st==PARNOTE_PILL_TORDOWN ? g->pal->bad :
+              st==PARNOTE_PILL_NOWALLETD ? g->pal->dim : g->pal->amber;
     ImGui::PushStyleColor(ImGuiCol_Text, col);
-    ImGui::TextUnformatted(st==PARNOTE_PILL_SYNCED   ? "SYNCED" :
-                           st==PARNOTE_PILL_DIVERGED ? "DIVERGED" :
-                           st==PARNOTE_PILL_DEGRADED ? "DEGRADED" : "WAITING");
+    ImGui::TextUnformatted(parnote_pill_labels[st] + 5);  // without "ZPH: "
     ImGui::PopStyleColor();
+
+    ImGui::Spacing();
+    if (w->phase == PWD_OFF) {
+        parnote_empty("walletd is not connected. Telemetry travels only through walletd over "
+                      "Tor, so Studio shows no node until walletd runs.");
+    } else if (t->src == PARNOTE_TSRC_TORDOWN) {
+        ImGui::PushStyleColor(ImGuiCol_Text, g->pal->bad);
+        ImGui::TextWrapped("Tor (arti) is not READY: walletd refused telemetry and made no "
+                           "network call. There is no clear-net fallback.");
+        ImGui::PopStyleColor();
+    } else if (t->src == PARNOTE_TSRC_UNCONFIGURED) {
+        ImGui::PushStyleColor(ImGuiCol_Text, g->pal->amber);
+        ImGui::TextWrapped("walletd has no Node A and Node B configured (zephyr_node_a and "
+                           "zephyr_node_b in walletd.json, or --allow-devnet-https-over-tor "
+                           "for the Devnet defaults).");
+        ImGui::PopStyleColor();
+    } else if (t->src == PARNOTE_TSRC_ERROR) {
+        ImGui::PushStyleColor(ImGuiCol_Text, g->pal->bad);
+        ImGui::TextWrapped("walletd refused telemetry: %s", t->why);
+        ImGui::PopStyleColor();
+    } else if (t->src == PARNOTE_TSRC_OK && t->agreement[0]) {
+        ImGui::TextDisabled("walletd's verdict: %s%s%s (max height skew %lld)", t->agreement,
+                            t->agreement_reason[0] ? ", " : "", t->agreement_reason,
+                            (long long)t->max_skew);
+    }
 
     ImGui::Spacing();
     ImGui::Separator();
@@ -315,61 +238,72 @@ static void drawparnote_telemetry(Gui *g)
         ImGui::TableSetupColumn("Top block hash / detail");
         ImGui::TableHeadersRow();
 
-        ImGui::TableNextRow();
-        ImGui::TableNextColumn(); ImGui::TextUnformatted("Node A");
-        ImGui::TableNextColumn();
-        ImGui::TextUnformatted(t->node_a.ok ? "OK" : (t->node_a.err[0] ? t->node_a.err : "Waiting..."));
-        ImGui::TableNextColumn();
-        if (t->node_a.ok) ImGui::Text("%lld", (long long)t->node_a.height);
-        else ImGui::TextUnformatted("-");
-        ImGui::TableNextColumn();
-        ImGui::TextUnformatted(t->node_a.top_hash[0] ? t->node_a.top_hash : "-");
+        for (i32 k = 0; k < 2; k++) {
+            ParnoteNodeInfo *n = k ? &t->node_b : &t->node_a;
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            Str name = k ? Str("Node B") : Str("Node A");
+            if (n->url[0]) {
+                name = concat(&a, concat(&a, name, " "), parnote_cstr(n->url));
+            }
+            ImGui::TextUnformatted((char const *)name.data, (char const *)name.data + name.len);
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(n->ok ? "OK" : (n->err[0] ? n->err : "Waiting..."));
+            ImGui::TableNextColumn();
+            if (n->ok) ImGui::Text("%lld", (long long)n->height);
+            else ImGui::TextUnformatted("-");
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(n->top_hash[0] ? n->top_hash : "-");
+        }
 
+        ParnoteMirrorInfo *m = &t->mirror;
         ImGui::TableNextRow();
-        ImGui::TableNextColumn(); ImGui::TextUnformatted("Node B");
         ImGui::TableNextColumn();
-        ImGui::TextUnformatted(t->node_b.ok ? "OK" : (t->node_b.err[0] ? t->node_b.err : "Waiting..."));
+        Str mname = m->url[0] ? concat(&a, "Mirror ", parnote_cstr(m->url)) : Str("Mirror");
+        ImGui::TextUnformatted((char const *)mname.data, (char const *)mname.data + mname.len);
         ImGui::TableNextColumn();
-        if (t->node_b.ok) ImGui::Text("%lld", (long long)t->node_b.height);
+        ImGui::TextUnformatted(!m->configured && t->src==PARNOTE_TSRC_OK ? "not configured" :
+                               m->ok ? "HEALTHY" : (m->err[0] ? m->err : "Waiting..."));
+        ImGui::TableNextColumn();
+        if (m->ok && m->slot > 0) ImGui::Text("slot %lld", (long long)m->slot);
         else ImGui::TextUnformatted("-");
         ImGui::TableNextColumn();
-        ImGui::TextUnformatted(t->node_b.top_hash[0] ? t->node_b.top_hash : "-");
-
-        ImGui::TableNextRow();
-        ImGui::TableNextColumn(); ImGui::TextUnformatted("Mirror");
-        ImGui::TableNextColumn();
-        ImGui::TextUnformatted(t->mirror.ok ? "HEALTHY" : (t->mirror.err[0] ? t->mirror.err : "Waiting..."));
-        ImGui::TableNextColumn();
-        if (t->mirror.height > 0) ImGui::Text("%lld", (long long)t->mirror.height);
+        if (m->ok) ImGui::Text("next leaf %lld", (long long)m->next_leaf);
         else ImGui::TextUnformatted("-");
-        ImGui::TableNextColumn();
-        ImGui::TextUnformatted(t->mirror.status[0] ? t->mirror.status : "-");
 
         ImGui::EndTable();
     }
 
     ImGui::Spacing();
-    if (t->count) {
+    f64 lo = 0.0, hi = 0.0;
+    if (t->count && parnote_height_bounds(t->a_height, t->b_height, t->count, &lo, &hi)) {
         parnote_plot_heights("Node A vs Node B Heights##TelemPlot",
-                             t->ts, t->a_height, t->b_height, t->count);
+                             t->ts, t->a_height, t->b_height, t->count, lo, hi);
     } else {
-        parnote_empty("No height samples yet: the chart fills in after the first "
-                      "successful poll.");
+        parnote_empty("No height samples yet: the chart fills in once walletd sees both nodes "
+                      "answer with a height.");
     }
 }
 
 static void drawparnote_maker(Gui *g)
 {
     parnote_ui_ensure(g);
-    ParnoteMakerState *m = &g->parnote.maker;
+    ParnoteMakerState *m = &g->parnote.wd.maker;
 
     ImGui::TextDisabled("Read-only: the maker's announced pairs, indicative "
-                        "spreads and oracle.");
+                        "spreads and oracle, fetched by walletd over Tor (maker.market).");
     ImGui::Spacing();
+    if (g->parnote.wd.phase != PWD_READY) {
+        ImGui::BeginDisabled();
+    }
     if (ImGui::Button("Refresh##Maker")) {
         g->parnote.next_poll = 0;
+        scheddirty(&g->sched);
     }
-    itemtip("Fetch the maker announcement and indicative quotes now");
+    if (g->parnote.wd.phase != PWD_READY) {
+        ImGui::EndDisabled();
+    }
+    itemtip("Ask walletd for the maker announcement and indicative quote now");
     ImGui::SameLine();
     if (m->ok) {
         ImGui::Text("Maker %s   Spot %.4f   MA %.4f   Reserve ratio %.1f%%",
@@ -379,8 +313,11 @@ static void drawparnote_maker(Gui *g)
         ImGui::PushStyleColor(ImGuiCol_Text, g->pal->bad);
         ImGui::Text("Error: %s", m->err);
         ImGui::PopStyleColor();
+    } else if (g->parnote.wd.phase != PWD_READY) {
+        ImGui::TextDisabled("walletd is not connected: the maker is reached only through "
+                            "walletd over Tor.");
     } else {
-        ImGui::TextDisabled("Waiting for the maker announcement and indicative quotes...");
+        ImGui::TextDisabled("Waiting for walletd's maker.market answer...");
     }
 
     ImGui::Spacing();
@@ -546,9 +483,13 @@ static void parnote_ipc_record(Gui *g, Record r)
     if (r.id!=w->gen || !w->ipc) {
         return;  // a connection let go already
     }
-    Arena a = g->frame;
+    Arena a     = g->frame;
+    b32   ready = w->phase == PWD_READY;
     if (r.type == PIPC_REC_FRAME) {
         parnote_wd_frame(w, g->os, a, r.data, g->sched.now);
+        if (!ready && w->phase==PWD_READY) {
+            p->next_poll = 0;  // just connected: ask for what the panes show now
+        }
     } else if (r.type == PIPC_REC_END) {
         parnote_wd_end(w, r.data);
         w->backoff_us = 0;
@@ -767,7 +708,7 @@ static void parnote_summary(Gui *g, Arena scratch, ParnoteSwap *s)
 static Str parnote_buildprep(Gui *g, Arena *a, ParnotePrepareReq *r)
 {
     ParnoteUi         *p    = &g->parnote;
-    ParnoteMakerState *m    = &p->maker;
+    ParnoteMakerState *m    = &p->wd.maker;
     i32                pair = p->swap_pair;
     *r = {};
     if (pair<0 || pair>=countof(parnote_swap_assets)) {
@@ -813,6 +754,42 @@ static Str parnote_buildprep(Gui *g, Arena *a, ParnotePrepareReq *r)
     return parnote_wd_prepwhy(&p->wd, r);
 }
 
+// walletd's balances (status.balances): SOL in lamports and the Zephyr
+// assets in atomic units, shown with 9 and 12 decimals. Null is unknown,
+// never zero.
+static void parnote_balances(Gui *g, Arena scratch, ParnoteWalletd *w)
+{
+    Arena            a = scratch;
+    ParnoteBalances *b = &w->bal;
+    if (w->phase != PWD_READY) {
+        ImGui::TextDisabled("Balances: walletd is not connected.");
+        return;
+    } else if (!b->known) {
+        ImGui::TextDisabled("Balances: unknown (walletd's wallet backends have not reported).");
+        return;
+    }
+    if (!ImGui::BeginTable("##SwapBalances", 2, ImGuiTableFlags_RowBg |
+                           ImGuiTableFlags_SizingStretchProp)) {
+        return;
+    }
+    ImGui::TableSetupColumn("Asset", ImGuiTableColumnFlags_WidthFixed, 120*g->scale);
+    ImGui::TableSetupColumn("Balance");
+    Str sol = b->solknown
+        ? concat(&a, parnote_fmtatomic(&a, parnote_cstr(b->sol_lamports), 9), " SOL")
+        : concat(&a, "unknown", b->solerr[0] ? concat(&a, ": ", parnote_cstr(b->solerr)) : Str{});
+    parnote_row("SOL", sol);
+    for (i32 i = 0; i < countof(parnote_swap_assets); i++) {
+        Str v = parnote_cstr(b->zephyr[i]);
+        Str z = b->zknown && v.len
+            ? concat(&a, parnote_fmtatomic(&a, v, 12), concat(&a, " ", parnote_cstr(parnote_swap_assets[i])))
+            : concat(&a, "unknown", b->zerr[0] ? concat(&a, ": ", parnote_cstr(b->zerr)) : Str{});
+        parnote_row(parnote_swap_assets[i], z);
+    }
+    ImGui::EndTable();
+    ImGui::TextDisabled("%s%s%s", b->zbackend[0] ? "Zephyr backend " : "", b->zbackend,
+                        b->stale ? " (stale snapshot)" : "");
+}
+
 static void parnote_showerr(Gui *g, ParnoteWalletd *w)
 {
     if (!w->preperr[0]) {
@@ -828,13 +805,14 @@ static void drawparnote_swap(Gui *g)
 {
     parnote_ui_ensure(g);
     ParnoteUi         *p = &g->parnote;
-    ParnoteMakerState *m = &p->maker;
+    ParnoteMakerState *m = &p->wd.maker;
     ParnoteWalletd    *w = &p->wd;
     Arena              a = g->frame;
 
     ImGui::TextDisabled("Studio prepares; only walletd's own confirmer can approve. "
                         "No key is held here.");
     ImGui::Spacing();
+    parnote_balances(g, a, w);
     ImGui::Separator();
     ImGui::Spacing();
 
@@ -876,9 +854,9 @@ static void drawparnote_swap(Gui *g)
     } else if (!amt.ok || amt.val <= 0.0) {
         ImGui::TextDisabled("Enter a positive amount to preview an indicative quote.");
     } else {
-        ImGui::TextDisabled(m->err[0] ? "No indicative quote: the maker did not answer. Open "
+        ImGui::TextDisabled(m->err[0] ? "No indicative quote: walletd could not get one. Open "
                                         "Maker to see why, or wait for the next poll."
-                                      : "Waiting for an indicative maker quote...");
+                                      : "Waiting for an indicative maker quote from walletd...");
     }
 
     ImGui::Spacing();
@@ -956,6 +934,24 @@ static void drawparnote_swap(Gui *g)
     }
 }
 
+// The receipt's badge, from walletd's receipt.verify: shown before and
+// after an export, since both act on the same fetched envelope.
+static void parnote_verdictbadge(Gui *g, ParnoteWalletd *w)
+{
+    char const *label = w->verdict==PVER_VALID   ? "SIGNATURE VALID" :
+                        w->verdict==PVER_INVALID ? "SIGNATURE INVALID" :
+                        w->verdict==PVER_PENDING ? "Verifying..." : "Not verified";
+    u32 col = w->verdict==PVER_VALID   ? g->pal->ok :
+              w->verdict==PVER_INVALID ? g->pal->bad : g->pal->dim;
+    ImGui::PushStyleColor(ImGuiCol_Text, col);
+    ImGui::Text("%s", label);
+    ImGui::PopStyleColor();
+    if (w->verifywhy[0] && (w->verdict==PVER_VALID || w->verdict==PVER_INVALID)) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("(%s)", w->verifywhy);
+    }
+}
+
 // The Inspector: walletd's network, each intent's timeline and escrow,
 // and its OriginReceipt.
 static void drawparnote_inspector(Gui *g)
@@ -963,7 +959,7 @@ static void drawparnote_inspector(Gui *g)
     parnote_ui_ensure(g);
     ParnoteUi        *p = &g->parnote;
     ParnoteWalletd   *w = &p->wd;
-    ParnoteTelemetry *t = &p->telem;
+    ParnoteTelemetry *t = &w->telem;
     Arena             a = g->frame;
 
     if (p->inspnet) {
@@ -1013,14 +1009,14 @@ static void drawparnote_inspector(Gui *g)
                 print(&b, "  ");
                 print(&b, parnote_cstr(n->top_hash));
             } else {
-                print(&b, n->err[0] ? parnote_cstr(n->err) : Str("not polled"));
+                print(&b, n->err[0] ? parnote_cstr(n->err) : Str("not asked"));
             }
-            parnote_row(k ? "Node B (Studio's poll)" : "Node A (Studio's poll)", finish(&b));
+            parnote_row(k ? "Node B (walletd, Tor)" : "Node A (walletd, Tor)", finish(&b));
         }
         ImGui::EndTable();
     }
-    ImGui::TextDisabled("walletd checks its own Node A and Node B over Tor at each prepare; "
-                        "their heights then are in each summary.");
+    ImGui::TextDisabled("walletd reads Node A and Node B over Tor for Telemetry and again at "
+                        "each prepare; their heights then are in each summary.");
 
     ImGui::SeparatorText("Swaps");
     if (!w->nswaps) {
@@ -1127,6 +1123,21 @@ static void drawparnote_inspector(Gui *g)
         ImGui::EndDisabled();
     }
     itemtip("Save the signed envelope; verify it offline with parnote-walletd verify-receipt FILE");
+    ImGui::SameLine();
+    b32 canverify = have && w->phase==PWD_READY && !w->verifyid;
+    if (!canverify) {
+        ImGui::BeginDisabled();
+    }
+    if (ImGui::Button("Verify##InspVerify")) {
+        parnote_wd_verify(w, g->os, a);
+    }
+    if (!canverify) {
+        ImGui::EndDisabled();
+    }
+    itemtip("receipt.verify: walletd checks the signature, pinned to its own device key");
+    if (have) {
+        parnote_verdictbadge(g, w);
+    }
     if (w->receipterr[0]) {
         ImGui::PushStyleColor(ImGuiCol_Text, g->pal->bad);
         ImGui::TextWrapped("%s", w->receipterr);

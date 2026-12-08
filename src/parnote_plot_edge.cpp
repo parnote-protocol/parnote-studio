@@ -55,15 +55,20 @@ extern "C" void parnote_plot_oracle(char const *id, double const *ts, double con
     }
 }
 
+// The Y-axis is held to [y_lo, y_hi], the observed heights' bounds
+// (parnote_height_bounds), never auto-fitted down to 0.
 extern "C" void parnote_plot_heights(char const *id, double const *ts, double const *a_h,
-                                     double const *b_h, int count)
+                                     double const *b_h, int count, double y_lo, double y_hi)
 {
     if (!id || count <= 0 || !ts) {
         ImGui::TextDisabled("No height samples yet.");
         return;
     }
     if (ImPlot::BeginPlot(id, ImVec2(-1, 200))) {
-        ImPlot::SetupAxes("Time (s)", "Height", ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
+        ImPlot::SetupAxes("Time (s)", "Height", ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_None);
+        if (y_hi > y_lo) {
+            ImPlot::SetupAxisLimits(ImAxis_Y1, y_lo, y_hi, ImPlotCond_Always);
+        }
         if (a_h) {
             ImPlot::PlotLine("Node A", ts, a_h, count);
         }

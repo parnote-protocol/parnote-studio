@@ -61,5 +61,10 @@ Signing stays out of this process:
 - **`arti` Tor:** network traffic for swaps goes over Tor, strictly fail
   closed: if Tor is down, nothing is sent in the clear. The Tor pill
   shows the state, from walletd's `net.state` alone.
+- **No clear-net requests from Studio:** Telemetry (Node A, Node B and
+  the mirror), the Maker pane's market data and the wallet balances come
+  only from walletd (`telemetry.nodes`, `maker.market`, `status`), which
+  fetches them over Tor or refuses with `E_TOR_DOWN`. Studio's own code
+  polls no node, mirror or maker.
 
 Parnote Studio itself has no signing path at all.

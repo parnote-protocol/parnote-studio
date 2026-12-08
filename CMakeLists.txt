@@ -550,6 +550,13 @@ if(NOT CMAKE_CROSSCOMPILING OR PROSPERO_CROSS_TESTS)
     target_link_options(prospero_test PRIVATE -nostdlib++)
   endif()
   add_test(NAME unit COMMAND prospero_test)
+  # Studio's sources name no Zephyr or Parnote service endpoint: walletd
+  # fetches every one over Tor, Studio polls none (tests/clearnet.py)
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME clearnet COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/clearnet.py)
+  endif()
   if(PROSPERO_GUI)
     # ImGui's font atlas with the patched FreeType loader (FetchGui.cmake),
     # which the unit tests leave out: glyphs keep their size when ImGui

@@ -2612,7 +2612,6 @@ struct Gui {
 static void     navjump(Gui *);
 static void     memgauges(Gui *, Str *, i64 *);
 static void     navtrack(Gui *);
-static void     parnote_http_record(Gui *, Record);
 static void     parnote_ipc_record(Gui *, Record);
 static void     parnote_lockhello(Gui *, GuiHost *);
 static void     parnote_saved(Gui *, Record);
@@ -11957,7 +11956,6 @@ static void ontask(Gui *g, Record r)
     case HTTP_BODY:
     case HTTP_DONE:
         mcpbrowsed(g, r);
-        parnote_http_record(g, r);
         return;
     case TASK_DEPLOYED: {
         GuiHost *h = 0;
@@ -34233,13 +34231,6 @@ static i32 gui_main(Os *os, Arena mem, Str *args, i32 nargs)
     if (g->parnote.wd.ipc) {
         parnote_ipc_close(g->parnote.wd.ipc);  // its reader thread frees it
         g->parnote.wd.ipc = 0;
-    }
-    for (i32 i = 0; i < PARNOTE_HTTP_COUNT; i++) {
-        if (g->parnote.slots[i].http) {
-            os_httpcancel(os, g->parnote.slots[i].http);
-            os_httpfree(os, g->parnote.slots[i].http);
-            g->parnote.slots[i].http = 0;
-        }
     }
     g->splitter.ClearFreeMemory();
     parnote_plot_destroy();

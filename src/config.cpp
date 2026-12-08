@@ -1007,16 +1007,10 @@ static CfgKey cfgschema[] = {
      "task tool's image), each removed when its subagent ends; an image "
      "not in images, or one with network access, is asked about"},
 
-    {"parnote", "node_a_url", CFG_URL, "https://zph-dev.parnote.org", {}, {}, "parnote",
-     "Primary Zephyr daemon base URL for read-only /get_info polling"},
-    {"parnote", "node_b_url", CFG_URL, "https://zph-dev-b.parnote.org", {}, {}, "parnote",
-     "Secondary Zephyr daemon base URL for divergence checking"},
-    {"parnote", "mirror_url", CFG_URL, "https://mirror-dev.parnote.org", {}, {}, "parnote",
-     "Parnote mirror base URL for read-only /health polling"},
-    {"parnote", "maker_url", CFG_URL, "https://maker-dev.parnote.org", {}, {}, "parnote",
-     "Parnote maker base URL for read-only /announcement and /quote/indicative"},
     {"parnote", "poll_seconds", CFG_INT, "10", {}, {}, "parnote",
-     "Seconds between Parnote telemetry and maker polls while a pane is visible"},
+     "Seconds between Parnote Studio's telemetry, maker and balance requests to "
+     "parnote-walletd while a Parnote pane is visible (walletd fetches each over "
+     "Tor; Studio itself makes no network request)"},
 
     {"mcp", "command", CFG_STRING, "", {}, {}, "mcp",
      "The server's program and its arguments, run without a shell (quote "

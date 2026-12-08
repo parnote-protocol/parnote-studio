@@ -72,6 +72,17 @@ enum : i32 {
     PREQ_SWAPSTATUS,
     PREQ_INVENTORY,
     PREQ_RECEIPT,
+    PREQ_TELEMETRY,  // telemetry.nodes
+    PREQ_MARKET,     // maker.market
+    PREQ_VERIFY,     // receipt.verify
+};
+
+// The Inspector's receipt badge, from receipt.verify.
+enum : i32 {
+    PVER_NONE,
+    PVER_PENDING,
+    PVER_VALID,    // valid, and signed by this walletd's device key
+    PVER_INVALID,
 };
 
 enum : i32 {
@@ -79,7 +90,7 @@ enum : i32 {
     PWD_SWAPS   = 12,  // intents remembered, the newest
     PWD_EVENTS  = 16,  // timeline entries per intent
     PWD_JCS     = 4096,  // bytes of a summary's canonical form, at most
-    PWD_ESCROW  = 2048,  // bytes of an escrow object kept, at most
+    PWD_ESCROW  = 4096,  // bytes of an escrow object kept, at most
 };
 
 struct ParnotePending {
@@ -152,6 +163,16 @@ struct ParnoteWalletd {
     char tortransport[16];
     char tormode[32];
 
+    // telemetry.nodes and maker.market: Studio's only view of the nodes,
+    // the mirror and the maker, every byte fetched by walletd over Tor
+    ParnoteTelemetry  telem;
+    ParnoteMakerState maker;
+    i64               telemid;   // in flight, else 0
+    i64               marketid;
+    i64               statusid;
+    i64               market_t0_us;
+    ParnoteBalances   bal;       // status.balances
+
     // maker.inventory
     b32  invgot;
     b32  invenabled;
@@ -174,6 +195,11 @@ struct ParnoteWalletd {
     iz   receiptlen;
     iz   receiptcap;
     char receipterr[160];
+
+    // receipt.verify of the fetched receipt, pinned to hello's key
+    i64  verifyid;
+    i32  verdict;      // PVER_*
+    char verifywhy[96];
 
     char err[160];     // why the connection ended or could not start
     i64  nextretry;    // sched time of the next connect attempt

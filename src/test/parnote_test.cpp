@@ -342,51 +342,132 @@ static void test_parnote(Test *t)
 {
     Arena *a = &t->perm;
 
-    // 1. Telemetry get_info parsing (plain & JSON-RPC) + divergence check
+    // 1. Telemetry over walletd only (telemetry.nodes): both nodes and
+    // the mirror from one answer, a sample only when both nodes report a
+    // non-zero height, one per fresh observation, and the refusals
     {
         ParnoteTelemetry tm = {};
-        b32 ok_a = parnote_parse_getinfo(
-            *a, R"({"height":12345,"top_block_hash":"aaaa1111"})", &tm.node_a);
-        b32 ok_b = parnote_parse_getinfo(
-            *a, R"({"result":{"height":12345,"top_block_hash":"aaaa1111"}})", &tm.node_b);
-        expect(t, "parnote.getinfo.a", istr(a, ok_a && tm.node_a.ok), "1");
-        expect(t, "parnote.getinfo.b", istr(a, ok_b && tm.node_b.ok), "1");
-        expect(t, "parnote.getinfo.height", istr(a, tm.node_a.height), "12345");
-        expect(t, "parnote.synced.yes", istr(a, parnote_nodes_synced(&tm)), "1");
-
-        parnote_parse_getinfo(
-            *a, R"({"height":12345,"top_block_hash":"bbbb2222"})", &tm.node_b);
-        expect(t, "parnote.synced.hashdiff", istr(a, parnote_nodes_synced(&tm)), "0");
-
-        parnote_parse_getinfo(
-            *a, R"({"height":12346,"top_block_hash":"aaaa1111"})", &tm.node_b);
-        expect(t, "parnote.synced.heightdiff", istr(a, parnote_nodes_synced(&tm)), "0");
-
-        parnote_push_heights(&tm, 10.0);
-        expect(t, "parnote.heights.count", istr(a, tm.count), "1");
-
-        // The top bar's pill: idle unless polling, then by the nodes
-        expect(t, "parnote.pill.idle",
-               parnote_cstr(parnote_pill_labels[parnote_pill_state(&tm, 0)]), "ZPH: IDLE");
-        expect(t, "parnote.pill.diverged",
-               parnote_cstr(parnote_pill_labels[parnote_pill_state(&tm, 1)]), "ZPH: DIVERGED");
-        ParnoteTelemetry fresh = {};
-        expect(t, "parnote.pill.waiting",
-               parnote_cstr(parnote_pill_labels[parnote_pill_state(&fresh, 1)]), "ZPH: WAITING");
-        parnote_copy_cstr(fresh.node_b.err, sizeof(fresh.node_b.err), "connect failed");
-        expect(t, "parnote.pill.degraded",
-               parnote_cstr(parnote_pill_labels[parnote_pill_state(&fresh, 1)]), "ZPH: DEGRADED");
-        parnote_parse_getinfo(
-            *a, R"({"height":12346,"top_block_hash":"bbbb2222"})", &tm.node_b);
-        parnote_parse_getinfo(
-            *a, R"({"height":12346,"top_block_hash":"bbbb2222"})", &tm.node_a);
+        JsonDoc d = jsonparse(a,
+            R"({"tor":"READY","observed_at_ms":1000,"cached":false,"min_interval_ms":2000,)"
+            R"("max_height_skew":2,"agreement":"agree","agreement_reason":null,)"
+            R"("node_a":{"url":"https://a.example.org","ok":true,"height":12345,"top_hash":"HA","error":null},)"
+            R"("node_b":{"url":"https://b.example.org","ok":true,"height":12345,"top_hash":"HA","error":null},)"
+            R"("mirror":{"url":"https://m.example.org","ok":true,"slot":250000,"next_leaf_index":1248,"error":null}})");
+        expect(t, "parnote.telem.sampled", istr(a, parnote_parse_telemetry(d.root, &tm, 7)), "1");
+        expect(t, "parnote.telem.a", istr(a, tm.node_a.ok && tm.node_a.height==12345), "1");
+        expect(t, "parnote.telem.b.url", parnote_cstr(tm.node_b.url), "https://b.example.org");
+        expect(t, "parnote.telem.synced", istr(a, parnote_nodes_synced(&tm)), "1");
+        expect(t, "parnote.telem.agreement", parnote_cstr(tm.agreement), "agree");
+        expect(t, "parnote.telem.mirror",
+               istr(a, tm.mirror.configured && tm.mirror.ok && tm.mirror.slot==250000 &&
+                       tm.mirror.next_leaf==1248), "1");
+        expect(t, "parnote.telem.count", istr(a, tm.count), "1");
         expect(t, "parnote.pill.synced",
-               parnote_cstr(parnote_pill_labels[parnote_pill_state(&tm, 1)]), "ZPH: SYNCED");
+               parnote_cstr(parnote_pill_labels[parnote_pill_state(&tm, 1, 1)]), "ZPH: SYNCED");
+        expect(t, "parnote.pill.idle",
+               parnote_cstr(parnote_pill_labels[parnote_pill_state(&tm, 0, 1)]), "ZPH: IDLE");
+        expect(t, "parnote.pill.nowalletd",
+               parnote_cstr(parnote_pill_labels[parnote_pill_state(&tm, 1, 0)]), "ZPH: NO WALLETD");
 
-        b32 ok_m = parnote_parse_mirror_health(
-            *a, R"({"status":"ok","height":12345})", &tm.mirror);
-        expect(t, "parnote.mirror.ok", istr(a, ok_m && tm.mirror.ok), "1");
-        expect(t, "parnote.mirror.height", istr(a, tm.mirror.height), "12345");
+        // A cached answer repeats its observation: no second sample
+        expect(t, "parnote.telem.cached", istr(a, parnote_parse_telemetry(d.root, &tm, 8)), "0");
+        expect(t, "parnote.telem.cached.count", istr(a, tm.count), "1");
+
+        // Node B unreachable: its error, DEGRADED, and no sample
+        d = jsonparse(a,
+            R"({"tor":"READY","observed_at_ms":3000,"agreement":"unknown","agreement_reason":"node_unavailable",)"
+            R"("node_a":{"url":"https://a.example.org","ok":true,"height":12346,"top_hash":"HA","error":null},)"
+            R"("node_b":{"url":"https://b.example.org","ok":false,"height":null,"top_hash":null,)"
+            R"("error":{"code":"E_NODE_UNREACHABLE","reason":"connect_failed","http_status":502}},"mirror":null})");
+        expect(t, "parnote.telem.onefails", istr(a, parnote_parse_telemetry(d.root, &tm, 9)), "0");
+        expect(t, "parnote.telem.onefails.err", parnote_cstr(tm.node_b.err),
+               "E_NODE_UNREACHABLE: connect_failed (HTTP 502)");
+        expect(t, "parnote.telem.onefails.count", istr(a, tm.count), "1");
+        expect(t, "parnote.telem.mirror.none", istr(a, tm.mirror.configured), "0");
+        expect(t, "parnote.pill.degraded",
+               parnote_cstr(parnote_pill_labels[parnote_pill_state(&tm, 1, 1)]), "ZPH: DEGRADED");
+
+        // Same height, different top: DIVERGED, and still a sample
+        d = jsonparse(a,
+            R"({"observed_at_ms":5000,"agreement":"diverged","agreement_reason":"same_height_different_top",)"
+            R"("node_a":{"ok":true,"height":12347,"top_hash":"HA","error":null},)"
+            R"("node_b":{"ok":true,"height":12347,"top_hash":"HB","error":null},"mirror":null})");
+        expect(t, "parnote.telem.diverged.sample", istr(a, parnote_parse_telemetry(d.root, &tm, 10)), "1");
+        expect(t, "parnote.pill.diverged",
+               parnote_cstr(parnote_pill_labels[parnote_pill_state(&tm, 1, 1)]), "ZPH: DIVERGED");
+        expect(t, "parnote.telem.ts", istr(a, (i64)tm.ts[1]), "4");
+
+        // The quirk: one node answering first records nothing, so the
+        // chart never starts at 0
+        ParnoteTelemetry first = {};
+        d = jsonparse(a,
+            R"({"observed_at_ms":1,"node_a":{"ok":true,"height":500,"top_hash":"HA"},)"
+            R"("node_b":{"ok":false,"error":{"code":"E_NODE_UNREACHABLE","reason":"read_failed"}}})");
+        parnote_parse_telemetry(d.root, &first, 1);
+        expect(t, "parnote.telem.firstnode.nosample", istr(a, first.count), "0");
+        first.node_b.ok     = 1;
+        first.node_b.height = 0;
+        expect(t, "parnote.heights.zero", istr(a, parnote_push_heights(&first, 1.0)), "0");
+
+        // The Y-axis, clamped to the heights observed
+        f64 lo = 0, hi = 0;
+        f64 ha[] = {100, 101}, hb[] = {100, 102};
+        expect(t, "parnote.bounds.ok", istr(a, parnote_height_bounds(ha, hb, 2, &lo, &hi)), "1");
+        expect(t, "parnote.bounds.lohi", concat(a, istr(a, (i64)lo), concat(a, ",", istr(a, (i64)hi))),
+               "99,103");
+        f64 za[] = {0, 1000}, zb[] = {1000, 0};
+        parnote_height_bounds(za, zb, 2, &lo, &hi);
+        expect(t, "parnote.bounds.ignorezero", concat(a, istr(a, (i64)lo), concat(a, ",", istr(a, (i64)hi))),
+               "999,1001");
+        f64 wa[] = {1000, 2000}, wb[] = {1500, 1500};
+        parnote_height_bounds(wa, wb, 2, &lo, &hi);
+        expect(t, "parnote.bounds.pad", concat(a, istr(a, (i64)lo), concat(a, ",", istr(a, (i64)hi))),
+               "900,2100");
+        f64 none[] = {0, 0};
+        expect(t, "parnote.bounds.none", istr(a, parnote_height_bounds(none, none, 2, &lo, &hi)), "0");
+
+        // Refusals: Tor down, unconfigured, anything else
+        JsonDoc e = jsonparse(a, R"({"code":"E_TOR_DOWN","detail":{"tor":"BLOCKED","reason":"transport_lost"}})");
+        parnote_telemetry_fail(&tm, e.root, "E_TOR_DOWN reason=transport_lost tor=BLOCKED");
+        expect(t, "parnote.telem.tordown", istr(a, tm.src), istr(a, PARNOTE_TSRC_TORDOWN));
+        expect(t, "parnote.telem.tordown.nodes", istr(a, tm.node_a.ok || tm.node_b.ok), "0");
+        expect(t, "parnote.pill.tordown",
+               parnote_cstr(parnote_pill_labels[parnote_pill_state(&tm, 1, 1)]), "ZPH: TOR DOWN");
+        e = jsonparse(a, R"({"code":"E_NODES_DIVERGED","detail":{"reason":"unconfigured"}})");
+        parnote_telemetry_fail(&tm, e.root, "E_NODES_DIVERGED reason=unconfigured");
+        expect(t, "parnote.pill.unconfigured",
+               parnote_cstr(parnote_pill_labels[parnote_pill_state(&tm, 1, 1)]), "ZPH: UNCONFIGURED");
+        e = jsonparse(a, R"({"code":"E_INTERNAL","detail":{"reason":"x"}})");
+        parnote_telemetry_fail(&tm, e.root, "E_INTERNAL reason=x");
+        expect(t, "parnote.pill.error",
+               parnote_cstr(parnote_pill_labels[parnote_pill_state(&tm, 1, 1)]), "ZPH: DEGRADED");
+        expect(t, "parnote.telem.error.why", parnote_cstr(tm.why), "E_INTERNAL reason=x");
+        parnote_telemetry_reset(&tm);
+        expect(t, "parnote.pill.reset",
+               parnote_cstr(parnote_pill_labels[parnote_pill_state(&tm, 1, 1)]), "ZPH: WAITING");
+        expect(t, "parnote.telem.reset.history", istr(a, tm.count), "2");
+
+        // Routed by request id through the frame handler
+        Os            *os = newos(a, 1<<16);
+        ParnoteWalletd w  = {};
+        w.phase   = PWD_READY;
+        w.torseq  = -1;
+        w.current = -1;
+        w.pend[0] = {5, PREQ_TELEMETRY, {}};
+        w.telemid = 5;
+        parnote_wd_frame(&w, os, *a,
+            R"({"v":1,"id":5,"err":{"code":"E_TOR_DOWN","detail":{"tor":"BOOTSTRAPPING","reason":"starting"}}})", 1);
+        expect(t, "parnote.telem.frame.tordown", istr(a, w.telem.src), istr(a, PARNOTE_TSRC_TORDOWN));
+        expect(t, "parnote.telem.frame.cleared", istr(a, w.telemid), "0");
+        w.pend[0] = {6, PREQ_TELEMETRY, {}};
+        w.telemid = 6;
+        parnote_wd_frame(&w, os, *a,
+            R"({"v":1,"id":6,"ok":{"tor":"READY","observed_at_ms":9,"agreement":"agree",)"
+            R"("node_a":{"ok":true,"height":7,"top_hash":"HA"},"node_b":{"ok":true,"height":7,"top_hash":"HA"},)"
+            R"("mirror":null}})", 2);
+        expect(t, "parnote.telem.frame.ok", istr(a, w.telem.src==PARNOTE_TSRC_OK && w.telem.count==1), "1");
+        parnote_wd_frame(&w, os, *a, R"({"v":1,"id":77,"ok":{"node_a":{"ok":true,"height":1}}})", 3);
+        expect(t, "parnote.telem.frame.unasked", istr(a, w.telem.node_a.height), "7");
     }
 
     // 2. Maker announcement, indicative quote & swap preview math
@@ -418,6 +499,180 @@ static void test_parnote(Test *t)
         expect(t, "parnote.swap.buy.out", istr(a, (i64)(buy.out_amount * 100.0 + 0.5)), "100");
         expect(t, "parnote.swap.invalid.zero",
                istr(a, parnote_compute_swap_preview(&mk, 0, 1, 0.0).valid), "0");
+    }
+
+    // 2b. maker.market: the announcement and the signed indicative
+    // quote walletd fetched over Tor, its maker_id winning, the rates
+    // feeding the Swap preview; and a refusal shown as an error
+    {
+        ParnoteMakerState mk = {};
+        JsonDoc d = jsonparse(a,
+            R"({"maker_id":"Fy3ebqc8XAYfUe1q5X9ah29aE5rst7KMCjQrYBX3cJBU","asset":"zephyr:ZPH",)"
+            R"("observed_at_ms":1,"announcement":{"maker_key":"OtherKey","assets":["zephyr:ZPH"]},)"
+            R"("announcement_error":null,"indicative":{"payload":{"ask_e8":"5041090935","asset":"zephyr:ZPH",)"
+            R"("asset_status":"OK","bid_e8":"4966224481","max_payout_lamports":"5000000000",)"
+            R"("min_payout_lamports":"100000000","expires_at":1796350060},"signature":"00"},)"
+            R"("indicative_error":null})");
+        expect(t, "parnote.market.ok", istr(a, parnote_apply_market(*a, d.root, &mk, 3.0) && mk.ok), "1");
+        expect(t, "parnote.market.maker", parnote_cstr(mk.maker_id),
+               "Fy3ebqc8XAYfUe1q5X9ah29aE5rst7KMCjQrYBX3cJBU");
+        expect(t, "parnote.market.pair", parnote_cstr(mk.pairs[0].pair), "SOL/ZPH");
+        expect(t, "parnote.market.bounds",
+               istr(a, mk.npairs==1 && mk.pairs[0].min_sol==0.1 && mk.pairs[0].max_sol==5.0), "1");
+        expect(t, "parnote.market.hist", istr(a, mk.hist_count), "1");
+        ParnoteSwapPreview pv = parnote_compute_swap_preview(&mk, 0, 1, 2.0);
+        expect(t, "parnote.market.preview.sell", istr(a, (i64)(pv.out_amount*100.0 + 0.5)), "9932");
+        pv = parnote_compute_swap_preview(&mk, 0, 0, 50.41090935);
+        expect(t, "parnote.market.preview.buy", istr(a, (i64)(pv.out_amount*1000.0 + 0.5)), "1000");
+
+        d = jsonparse(a,
+            R"({"maker_id":"Fy3ebqc8XAYfUe1q5X9ah29aE5rst7KMCjQrYBX3cJBU","asset":"zephyr:ZPH",)"
+            R"("observed_at_ms":2,"announcement":null,"announcement_error":)"
+            R"({"code":"E_MAKER_UNREACHABLE","reason":"connect_failed","http_status":null},)"
+            R"("indicative":null,"indicative_error":{"code":"E_QUOTE_STALE","reason":"maker_unavailable","http_status":503}})");
+        ParnoteMakerState bad = {};
+        expect(t, "parnote.market.none", istr(a, parnote_apply_market(*a, d.root, &bad, 1.0)), "0");
+        expect(t, "parnote.market.none.err", parnote_cstr(bad.err),
+               "E_QUOTE_STALE: maker_unavailable (HTTP 503)");
+        d = jsonparse(a, R"({"payload":{"bid_e8":"5","ask_e8":"4","asset":"zephyr:ZPH"}})");
+        expect(t, "parnote.market.crossed",
+               istr(a, parnote_parse_indicative(jsonget(d.root, "payload"), &bad, 1.0)), "0");
+
+        // Routed: a refusal (Tor down) leaves the pane an error line
+        Os            *os = newos(a, 1<<16);
+        ParnoteWalletd w  = {};
+        w.phase    = PWD_READY;
+        w.current  = -1;
+        w.pend[0]  = {4, PREQ_MARKET, {}};
+        w.marketid = 4;
+        parnote_wd_frame(&w, os, *a,
+            R"({"v":1,"id":4,"err":{"code":"E_TOR_DOWN","detail":{"tor":"BLOCKED","reason":"transport_lost"}}})", 5);
+        expect(t, "parnote.market.frame.err", parnote_cstr(w.maker.err),
+               "E_TOR_DOWN reason=transport_lost tor=BLOCKED");
+        expect(t, "parnote.market.frame.cleared", istr(a, w.marketid), "0");
+    }
+
+    // 2c. status.balances: lamports and atomic Zephyr units as strings,
+    // null as unknown (never zero), and a status answer routed to them
+    {
+        ParnoteBalances b = {};
+        JsonDoc d = jsonparse(a,
+            R"({"observed_at_ms":5,"stale":false,"sol":{"address":"Addr1","lamports":"1500000000"},)"
+            R"("zephyr":{"backend":"mock","ZPH":"2500000000000","ZSD":"0","ZRS":"1","ZYS":"7"},)"
+            R"("errors":{"sol":null,"zephyr":null}})");
+        parnote_parse_balances(d.root, &b);
+        expect(t, "parnote.bal.known", istr(a, b.known && b.solknown && b.zknown), "1");
+        expect(t, "parnote.bal.sol", parnote_cstr(b.sol_lamports), "1500000000");
+        expect(t, "parnote.bal.zph", parnote_cstr(b.zephyr[0]), "2500000000000");
+        expect(t, "parnote.bal.zys", parnote_cstr(b.zephyr[3]), "7");
+        expect(t, "parnote.bal.backend", parnote_cstr(b.zbackend), "mock");
+        d = jsonparse(a, R"({"observed_at_ms":6,"stale":true,"sol":null,"zephyr":null,)"
+                         R"("errors":{"sol":"tor_down","zephyr":"backend_unconfigured"}})");
+        parnote_parse_balances(d.root, &b);
+        expect(t, "parnote.bal.unknown", istr(a, b.known && !b.solknown && !b.zknown && b.stale), "1");
+        expect(t, "parnote.bal.solerr", parnote_cstr(b.solerr), "tor_down");
+        d = jsonparse(a, "null");
+        parnote_parse_balances(d.root, &b);
+        expect(t, "parnote.bal.null", istr(a, b.known), "0");
+
+        Os            *os = newos(a, 1<<16);
+        ParnoteWalletd w  = {};
+        w.phase    = PWD_READY;
+        w.current  = -1;
+        w.pend[0]  = {3, PREQ_STATUS, {}};
+        w.statusid = 3;
+        parnote_wd_frame(&w, os, *a,
+            R"({"v":1,"id":3,"ok":{"locked":false,"network":"devnet","tor":"READY","active_swaps":[],)"
+            R"("balances":{"observed_at_ms":1,"sol":{"address":"A","lamports":"9"},"zephyr":null,)"
+            R"("errors":{"sol":null,"zephyr":"x"}}}})", 1);
+        expect(t, "parnote.bal.frame", istr(a, w.bal.solknown && !w.statusid && w.lockknown && !w.locked), "1");
+    }
+
+    // 2d. receipt.verify: the request is the envelope exactly as
+    // receipt.get returned it, pinned to hello's device key; the badge
+    // is VALID only for a valid signature by this walletd's own key
+    {
+        ParnoteWalletd w = {};
+        Str env = R"({"format":"parnote-walletd-origin-receipt","v":1,"receipt":{"swap_id":"s"},"device_pubkey":"ab","sig":"cd"})";
+        u8  buf[256];
+        copybytes(buf, env.data, env.len);
+        w.receipt    = buf;
+        w.receiptlen = env.len;
+        w.receiptcap = sizeof(buf);
+        expect(t, "parnote.verify.params.nopin", parnote_verify_params(a, &w),
+               concat(a, concat(a, "{\"receipt\":", env), "}"));
+        parnote_copy_cstr(w.device_pubkey, sizeof(w.device_pubkey),
+                          "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+        expect(t, "parnote.verify.params.pin", parnote_verify_params(a, &w),
+               concat(a, concat(a, "{\"receipt\":", env),
+                      ",\"pubkey\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}"));
+        // Not connected: nothing goes, the badge stays as it was
+        expect(t, "parnote.verify.offline", istr(a, parnote_wd_verify(&w, 0, *a)), "0");
+
+        char why[96];
+        JsonDoc d = jsonparse(a, R"({"valid":true,"pinned":true,"device_key_match":true,"device_pubkey":"ab",)"
+                                 R"("swap_id":"s","summary_digest":"00"})");
+        expect(t, "parnote.verify.valid", istr(a, parnote_verdict(d.root, why, sizeof(why))),
+               istr(a, PVER_VALID));
+        d = jsonparse(a, R"({"valid":true,"pinned":false,"device_key_match":false,"device_pubkey":"ef"})");
+        expect(t, "parnote.verify.otherkey", istr(a, parnote_verdict(d.root, why, sizeof(why))),
+               istr(a, PVER_INVALID));
+        expect(t, "parnote.verify.otherkey.why", parnote_cstr(why), "signed by another device key");
+        d = jsonparse(a, R"({"valid":false,"pinned":true,"device_key_match":false,"device_pubkey":null,"error":"Signature"})");
+        expect(t, "parnote.verify.invalid", istr(a, parnote_verdict(d.root, why, sizeof(why))),
+               istr(a, PVER_INVALID));
+        expect(t, "parnote.verify.invalid.why", parnote_cstr(why), "Signature");
+
+        Os *os = newos(a, 1<<16);
+        w.phase    = PWD_READY;
+        w.current  = -1;
+        w.pend[0]  = {8, PREQ_VERIFY, {}};
+        w.verifyid = 8;
+        w.verdict  = PVER_PENDING;
+        parnote_wd_frame(&w, os, *a, R"({"v":1,"id":8,"ok":{"valid":true,"device_key_match":true}})", 1);
+        expect(t, "parnote.verify.frame.valid", istr(a, w.verdict), istr(a, PVER_VALID));
+        w.pend[0]  = {9, PREQ_VERIFY, {}};
+        w.verifyid = 9;
+        parnote_wd_frame(&w, os, *a, R"({"v":1,"id":9,"err":{"code":"E_PARAMS","detail":{"field":"receipt","reason":"not_object"}}})", 1);
+        expect(t, "parnote.verify.frame.err", istr(a, w.verdict), istr(a, PVER_INVALID));
+        expect(t, "parnote.verify.frame.err.why", parnote_cstr(w.verifywhy),
+               "E_PARAMS reason=not_object field=receipt");
+    }
+
+    // 2e. A swap.state push carrying the executor's escrow: applied from
+    // the push itself, one escrow entry per escrow state, and the
+    // repeated intent state (confirmed) on the timeline once
+    {
+        Os            *os = newos(a, 1<<16);
+        ParnoteWalletd w  = {};
+        w.phase   = PWD_READY;
+        w.current = -1;
+        ParnoteSwap *s = parnote_wd_newswap(&w);
+        parnote_copy_cstr(s->intent_id, sizeof(s->intent_id), "0123456789abcdef0123456789abcdef");
+        parnote_copy_cstr(s->state, sizeof(s->state), "confirmed");
+        parnote_wd_event(s, "confirmed", {}, 1, 3, 0);
+        s->lastseq = 3;
+        Str pre  = R"({"v":1,"event":"swap.state","params":{"intent_id":"0123456789abcdef0123456789abcdef",)"
+                   R"("state":"confirmed","reason":"executing","summary_digest":"00","at_ms":2,"seq":)";
+        Str esc1 = R"(,"escrow":{"phase":"opening","state":"Open","reason":"opened","at_ms":2,"swap_id":null,)"
+                   R"("escrow_pda":"Pda","sig_open":"Sig1","t_ready_deadline":1796353600,"receipt":false}}})";
+        Str esc2 = R"(,"escrow":{"phase":"waiting","state":"Ready","reason":"set_ready","at_ms":3,"receipt":false}}})";
+        Str f4 = concat(a, pre, concat(a, "4", esc1));
+        Str f5 = concat(a, pre, concat(a, "5", esc1));
+        Str f6 = concat(a, pre, concat(a, "6", esc2));
+        parnote_wd_frame(&w, os, *a, f4, 1);
+        parnote_wd_frame(&w, os, *a, f5, 1);
+        parnote_wd_frame(&w, os, *a, f6, 1);
+        Buf seen(a, 128);
+        for (i32 i = 0; i < s->nevents; i++) {
+            print(&seen, s->events[i].escrow ? Str("escrow:") : Str("intent:"));
+            print(&seen, parnote_cstr(s->events[i].state));
+            print(&seen, " ");
+        }
+        expect(t, "parnote.push.escrow.timeline", finish(&seen),
+               "intent:confirmed escrow:Open escrow:Ready ");
+        expect(t, "parnote.push.escrow.kept", istr(a, find(Str((u8 *)s->escrow, s->escrowlen), "\"Ready\"") >= 0), "1");
+        expect(t, "parnote.push.escrow.room", istr(a, PWD_ESCROW >= 4096), "1");
     }
 
     // 3. Tier-3 guard denies on Parnote secret paths (even inside workspace/grants)
@@ -653,6 +908,67 @@ static void test_parnote(Test *t)
         expect(t, "parnote.session.ended.why", parnote_cstr(w.err), "walletd closed the connection");
         parnote_walletlock(e, parnote_wd_session(&w));
         expect(t, "parnote.session.desktop.restored", istr(&ea, deskusable(e, v.scratch)), "1");
+    }
+
+    // 9b. The deskrun TOCTOU (WP5): a desktop action asked about BEFORE
+    // wallet.lock engages and approved AFTER it engages is refused by
+    // deskrun, where every desktop action starts: no helper is started,
+    // and the call ends denied with the wallet lock's reason
+    {
+        Arena  ea = t->perm;
+        CfgEnv v  = newcfgenv(&ea);
+        os_write(v.os, ea, "/r/h.ini", "[desktop]\noffer = all\nask = true\n");
+        addenv(v.os, &ea, "PROSPERO_TEST_DESKTOP=[\"/nonexistent/parnote-test-helper\"]");
+        Engine *e = alloc<Engine>(&ea);
+        e->os  = v.os;
+        e->cfg = newconfig(v.os, &ea, v.scratch, "/r/h.ini", 0);
+        e->ini = e->cfg->ini;
+        e->out = newmailbox(&ea, 1<<18, 0, 0);
+        os_mkdirs(v.os, ea, "/s");
+        Session *s = alloc<Session>(&ea);
+        s->e        = e;
+        s->perm     = carve(&ea, 1<<18);
+        s->sid      = "toctou";
+        s->dir      = "/s";
+        s->cwd      = "/s";
+        s->attended = 1;
+        s->log      = logopen(v.os, &ea, v.scratch, "/s/events.jsonl", "toctou", 1<<20);
+        Block c = {};
+        c.id   = "d1";
+        c.name = "desktop";
+        c.args = "{\"action\":\"screenshot\"}";
+        s->calls   = push(&ea, s->calls, c);
+        s->callidx = 0;
+
+        // Asked while no walletd session holds the lock
+        expect(t, "parnote.toctou.unlocked", istr(&ea, deskusable(e, v.scratch)), "1");
+        Args args = parseargs(&v.scratch, TOOL_DESKTOP, c.args, s->te.edit);
+        b32  done = deskcall(s, v.scratch, &args.desk);
+        expect(t, "parnote.toctou.asked", istr(&ea, !done && s->ask.tool==TOOL_DESKTOP), "1");
+        expect(t, "parnote.toctou.waiting", istr(&ea, s->callidx), "0");
+
+        // walletd's session opens meanwhile
+        command(e, v.scratch, "{\"cmd\":\"wallet.lock\",\"id\":1,\"active\":true}");
+        expect(t, "parnote.toctou.locked", istr(&ea, e->parnote_wallet_active), "1");
+
+        // The user approves the ask after the lock engaged
+        resolve(s, v.scratch, 1, DENY_USER, {});
+        expect(t, "parnote.toctou.ended", istr(&ea, s->callidx), "1");
+        expect(t, "parnote.toctou.nohelper", istr(&ea, s->desk.proc != 0), "0");
+        Mail m   = mailtake(e->out);
+        Str  out = {};
+        for (Record r = mailnext(&m); r.ok; r = mailnext(&m)) {
+            out = concat(&ea, out, r.data);
+        }
+        iz end = find(out, "\"ev\":\"tool.end\"");
+        expect(t, "parnote.toctou.toolend", istr(&ea, end >= 0), "1");
+        Str tail = end >= 0 ? cuthead(out, end) : Str{};
+        expect(t, "parnote.toctou.denied", istr(&ea, find(tail, "\"status\":\"denied\"") >= 0), "1");
+        expect(t, "parnote.toctou.reason",
+               istr(&ea, find(tail, "disabled while a Parnote wallet or maker session is active") >= 0), "1");
+        expect(t, "parnote.toctou.allowed.answer",
+               istr(&ea, find(out, "\"decision\":\"allow\"") >= 0), "1");
+        expect(t, "parnote.toctou.noshot", istr(&ea, s->desk.shot.ok), "0");
     }
 
     #if !defined(_WIN32)

@@ -856,6 +856,10 @@ static void parnote_wd_connected(ParnoteWalletd *w, Os *os, Arena scratch)
     w->torseq    = -1;
     w->err[0]    = 0;
     w->backoff_us = 0;
+    w->telemid   = 0;
+    w->marketid  = 0;
+    w->statusid  = 0;
+    w->verifyid  = 0;
     for (i32 i = 0; i < PWD_PENDING; i++) {
         w->pend[i] = {};
     }
@@ -890,6 +894,15 @@ static void parnote_wd_ended(ParnoteWalletd *w, Str why)
     w->prepid    = 0;
     w->receiptid = 0;
     w->invgot    = 0;
+    w->telemid   = 0;
+    w->marketid  = 0;
+    w->statusid  = 0;
+    w->verifyid  = 0;
+    if (w->verdict == PVER_PENDING) {
+        w->verdict = PVER_NONE;
+    }
+    w->bal = {};
+    parnote_telemetry_reset(&w->telem);
     for (i32 i = 0; i < PWD_PENDING; i++) {
         w->pend[i] = {};
     }
@@ -1078,6 +1091,56 @@ static void parnote_wd_escrow(ParnoteSwap *s, Json *escrow)
                      jsonint(jsonget(escrow, "at_ms"), 0), -1, 1);
 }
 
+// receipt.verify's answer as the Inspector's badge: VALID only for a
+// valid signature by this walletd's own device key. Says why otherwise.
+static i32 parnote_verdict(Json *ok, char *why, iz cap)
+{
+    b32 valid = jsonbool(jsonget(ok, "valid"), 0);
+    b32 match = jsonbool(jsonget(ok, "device_key_match"), 0);
+    if (valid && match) {
+        parnote_copy_cstr(why, cap, "signed by this walletd's device key");
+        return PVER_VALID;
+    }
+    Str e = jsonstr(jsonget(ok, "error"));
+    parnote_copy_cstr(why, cap, e.len ? e : valid ? Str("signed by another device key")
+                                                  : Str("not valid"));
+    return PVER_INVALID;
+}
+
+// receipt.verify of the receipt fetched: the envelope exactly as
+// receipt.get returned it, pinned to hello's device key when there is
+// one. parnote_wd_verify returns whether it went.
+static Str parnote_verify_params(Arena *a, ParnoteWalletd *w)
+{
+    Str     env = Str(w->receipt, w->receiptlen);
+    Buf     b(a, 128 + env.len);
+    JsonOut o = {&b};
+    putobject(&o);
+    putkey(&o, "receipt");
+    putraw(&o, env);
+    if (parnote_ishex(parnote_cstr(w->device_pubkey), 64)) {
+        putkey(&o, "pubkey");
+        putstr(&o, parnote_cstr(w->device_pubkey));
+    }
+    putend(&o);
+    return finish(&b);
+}
+
+static b32 parnote_wd_verify(ParnoteWalletd *w, Os *os, Arena scratch)
+{
+    if (w->phase!=PWD_READY || w->verifyid || !w->receiptlen || !w->receipt) {
+        return 0;
+    }
+    Str params = parnote_verify_params(&scratch, w);
+    i64 id = parnote_wd_send(w, os, scratch, PREQ_VERIFY, "receipt.verify", 0, params,
+                             parnote_cstr(w->receiptfor));
+    w->verifyid = id;
+    if (id) {
+        w->verdict = PVER_PENDING;
+    }
+    return id != 0;
+}
+
 // One frame from walletd, on the GUI thread. Returns whether anything a
 // pane shows changed.
 static b32 parnote_wd_frame(ParnoteWalletd *w, Os *os, Arena scratch, Str frame, i64 now_us)
@@ -1107,11 +1170,21 @@ static b32 parnote_wd_frame(ParnoteWalletd *w, Os *os, Arena scratch, Str frame,
                 return 0;  // a repeat (a transition that raced subscribe)
             }
             s->lastseq = seq;
+            b32 moved = !(parnote_cstr(s->state) == st);
             parnote_copy_cstr(s->state, sizeof(s->state), st);
             parnote_copy_cstr(s->reason, sizeof(s->reason), jsonstr(jsonget(p, "reason")));
-            parnote_wd_event(s, st, jsonstr(jsonget(p, "reason")),
-                             jsonint(jsonget(p, "at_ms"), 0), seq, 0);
-            parnote_wd_swapstatus(w, os, scratch, id);  // its escrow, as it now is
+            if (moved) {
+                // An executor push repeats the intent's state (confirmed)
+                // with its escrow: one timeline entry per intent state
+                parnote_wd_event(s, st, jsonstr(jsonget(p, "reason")),
+                                 jsonint(jsonget(p, "at_ms"), 0), seq, 0);
+            }
+            Json *escrow = jsonget(p, "escrow");
+            if (escrow->type == JSON_OBJECT) {
+                parnote_wd_escrow(s, escrow);  // the escrow carried by the push
+            } else {
+                parnote_wd_swapstatus(w, os, scratch, id);  // its escrow, as it now is
+            }
             return 1;
         }
         return 0;
@@ -1156,14 +1229,18 @@ static b32 parnote_wd_frame(ParnoteWalletd *w, Os *os, Arena scratch, Str frame,
         }
         // The net.state stream's first value: Tor as it is now
         parnote_wd_net(w, jsonget(ok, "net"));
-        w->phase = PWD_READY;
-        parnote_wd_send(w, os, scratch, PREQ_STATUS, "status", 0, {}, {});
+        w->phase    = PWD_READY;
+        w->statusid = parnote_wd_send(w, os, scratch, PREQ_STATUS, "status", 0, {}, {});
         return 1;
 
     case PREQ_STATUS:
+        if (id == w->statusid) {
+            w->statusid = 0;
+        }
         if (!yes) {
             return 0;
         }
+        parnote_parse_balances(jsonget(ok, "balances"), &w->bal);
         if (jsonget(ok, "locked")->type == JSON_BOOL) {
             w->locked    = ok->type==JSON_OBJECT && jsonbool(jsonget(ok, "locked"), 1);
             w->lockknown = 1;
@@ -1282,9 +1359,55 @@ static b32 parnote_wd_frame(ParnoteWalletd *w, Os *os, Arena scratch, Str frame,
             w->receiptlen    = ok->raw.len;
             w->receipterr[0] = 0;
             parnote_copy_cstr(w->receiptfor, sizeof(w->receiptfor), req.intent_id);
+            w->verdict      = PVER_NONE;
+            w->verifywhy[0] = 0;
+            parnote_wd_verify(w, os, scratch);  // checked at once, by walletd
         } else {
             parnote_copy_cstr(w->receipterr, sizeof(w->receipterr), "the receipt is too large");
         }
+        return 1;
+
+    case PREQ_TELEMETRY:
+        if (id != w->telemid) {
+            return 0;
+        }
+        w->telemid = 0;
+        if (yes) {
+            parnote_parse_telemetry(ok, &w->telem, now_us);
+        } else {
+            parnote_telemetry_fail(&w->telem, err, parnote_errline(&scratch, err));
+        }
+        return 1;
+
+    case PREQ_MARKET: {
+        if (id != w->marketid) {
+            return 0;
+        }
+        w->marketid = 0;
+        if (!w->market_t0_us) {
+            w->market_t0_us = now_us;
+        }
+        f64 sec = (f64)(now_us - w->market_t0_us) / 1000000.0;
+        if (yes) {
+            parnote_apply_market(scratch, ok, &w->maker, sec);
+        } else {
+            w->maker.ok = 0;
+            parnote_copy_cstr(w->maker.err, sizeof(w->maker.err), parnote_errline(&scratch, err));
+        }
+        return 1;
+    }
+
+    case PREQ_VERIFY:
+        if (id != w->verifyid) {
+            return 0;
+        }
+        w->verifyid = 0;
+        if (!yes) {
+            w->verdict = PVER_INVALID;
+            parnote_copy_cstr(w->verifywhy, sizeof(w->verifywhy), parnote_errline(&scratch, err));
+            return 1;
+        }
+        w->verdict = parnote_verdict(ok, w->verifywhy, sizeof(w->verifywhy));
         return 1;
     }
     return 0;
@@ -1377,6 +1500,43 @@ static b32 parnote_wd_inventory(ParnoteWalletd *w, Os *os, Arena scratch)
     return parnote_wd_send(w, os, scratch, PREQ_INVENTORY, "maker.inventory", 0, {}, {}) != 0;
 }
 
+// telemetry.nodes: one in flight at most.
+static b32 parnote_wd_telemetry(ParnoteWalletd *w, Os *os, Arena scratch)
+{
+    if (w->phase!=PWD_READY || w->telemid) {
+        return 0;
+    }
+    w->telemid = parnote_wd_send(w, os, scratch, PREQ_TELEMETRY, "telemetry.nodes", 0, {}, {});
+    return w->telemid != 0;
+}
+
+// maker.market for one served asset (zephyr:ZPH and so on), from
+// walletd's default maker: one in flight at most.
+static b32 parnote_wd_market(ParnoteWalletd *w, Os *os, Arena scratch, Str asset)
+{
+    if (w->phase!=PWD_READY || w->marketid || !asset.len) {
+        return 0;
+    }
+    Buf     b(&scratch, 64);
+    JsonOut o = {&b};
+    putobject(&o);
+    putkey(&o, "asset");
+    putstr(&o, asset);
+    putend(&o);
+    w->marketid = parnote_wd_send(w, os, scratch, PREQ_MARKET, "maker.market", 0, finish(&b), {});
+    return w->marketid != 0;
+}
+
+// status again, for its balances: one in flight at most.
+static b32 parnote_wd_status(ParnoteWalletd *w, Os *os, Arena scratch)
+{
+    if (w->phase!=PWD_READY || w->statusid) {
+        return 0;
+    }
+    w->statusid = parnote_wd_send(w, os, scratch, PREQ_STATUS, "status", 0, {}, {});
+    return w->statusid != 0;
+}
+
 static b32 parnote_wd_receipt(ParnoteWalletd *w, Os *os, Arena scratch, Str swapid)
 {
     if (w->phase!=PWD_READY || w->receiptid || !swapid.len || swapid.len>128) {
@@ -1392,6 +1552,8 @@ static b32 parnote_wd_receipt(ParnoteWalletd *w, Os *os, Arena scratch, Str swap
     w->receiptid = id;
     if (id) {
         w->receipterr[0] = 0;
+        w->verdict       = PVER_NONE;
+        w->verifywhy[0]  = 0;
     }
     return id != 0;
 }

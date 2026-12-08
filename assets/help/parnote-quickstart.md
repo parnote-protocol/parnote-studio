@@ -30,9 +30,14 @@ Compact and Focus layouts.
 The pill after the workspace buttons reads `ZPH: SYNCED` when Node A and
 Node B agree on height and top block hash, `ZPH: DIVERGED` when they
 disagree, `ZPH: WAITING` or `ZPH: DEGRADED` while a node has not
-answered, and `ZPH: IDLE` while no Telemetry pane is open. The pill never
-polls by itself: click it to open Telemetry, which polls every
-`poll_seconds` in [the parnote settings](settings:parnote).
+answered, `ZPH: TOR DOWN` while walletd's Tor is not READY,
+`ZPH: UNCONFIGURED` when walletd has no node pair, `ZPH: NO WALLETD`
+without walletd, and `ZPH: IDLE` while no Telemetry pane is open.
+
+Studio never contacts a node itself. walletd reads both nodes and the
+mirror strictly over Tor (`telemetry.nodes`), and Telemetry asks walletd
+every `poll_seconds` in [the parnote settings](settings:parnote) while
+it is open. The pill never asks by itself: click it to open Telemetry.
 
 ## Swaps through walletd
 
@@ -69,9 +74,12 @@ The [Inspector](view:inspector) shows walletd's connection, Tor and the
 nodes, each intent's timeline (`prepared`, `confirmed`, `cancelled`,
 `expired`, then the escrow's `Open`, `Ready`, `Claimed`, `Refunded`,
 `Punished`, `Cancelled`, `Settled`) with its signatures, Zephyr
-transaction ids and deadlines, and its `OriginReceipt`. Export Receipt
-JSON saves the signed receipt; `parnote-walletd verify-receipt FILE`
-verifies it offline.
+transaction ids and deadlines, and its `OriginReceipt`. A fetched
+receipt is verified by walletd at once (`receipt.verify`, pinned to its
+own device key), and again with Verify: the badge reads
+`SIGNATURE VALID` or `SIGNATURE INVALID`. Export Receipt JSON saves the
+signed receipt; `parnote-walletd verify-receipt FILE` verifies it
+offline.
 
 ## Setting up a model
 
