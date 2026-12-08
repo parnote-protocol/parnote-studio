@@ -394,6 +394,22 @@ static void test_parnote(Test *t)
                 expect(t, concat(a, "parnote.synced.failclosed.pill.", istr(a, i)),
                        parnote_cstr(parnote_pill_labels[parnote_pill_state(&ht, 1, 1)]), "ZPH: DIVERGED");
             }
+            // WP8 re-audit: equal but empty observations are never SYNCED,
+            // an all-zero hash at a real height, or height 0 on both
+            Str zero = "0000000000000000000000000000000000000000000000000000000000000000";
+            parnote_copy_cstr(ht.node_a.top_hash, sizeof(ht.node_a.top_hash), zero);
+            parnote_copy_cstr(ht.node_b.top_hash, sizeof(ht.node_b.top_hash), zero);
+            expect(t, "parnote.synced.zerohash", istr(a, parnote_nodes_synced(&ht)), "0");
+            Str good = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+            parnote_copy_cstr(ht.node_a.top_hash, sizeof(ht.node_a.top_hash), good);
+            parnote_copy_cstr(ht.node_b.top_hash, sizeof(ht.node_b.top_hash), good);
+            expect(t, "parnote.synced.good", istr(a, parnote_nodes_synced(&ht)), "1");
+            ht.node_a.height = 0;
+            ht.node_b.height = 0;
+            expect(t, "parnote.synced.zeroheight", istr(a, parnote_nodes_synced(&ht)), "0");
+            ht.node_a.height = -1;
+            ht.node_b.height = -1;
+            expect(t, "parnote.synced.negheight", istr(a, parnote_nodes_synced(&ht)), "0");
         }
 
         // A cached answer repeats its observation: no second sample
@@ -759,7 +775,11 @@ static void test_parnote(Test *t)
         addenv(os, a, "PARNOTE_WALLETD_DATA_DIR=/wd/custom");
         Guard g = newguard(os, a, "/data/u/proj", "/home/u", {}, "", 0);
         expect(t, "parnote.canon.homereal", g.homereal, "/data/u");
-        expect(t, "parnote.canon.datadir", istr(a, g.walletd.len >= 1 && g.walletd[0] == "/wd/custom"), "1");
+        b32 hasdir = 0;
+        for (iz i = 0; i < g.walletd.len; i++) {
+            hasdir |= g.walletd[i] == "/wd/custom";
+        }
+        expect(t, "parnote.canon.datadir", istr(a, hasdir), "1");
 
         Str blocked[] = {
             "/data/u/.local/share/parnote/walletd/arti/state.db",  // the real home
@@ -819,6 +839,90 @@ static void test_parnote(Test *t)
             expect(t, concat(a, "parnote.canon.sandbox.write.", sbdeny[i]),
                    istr(a, sandboxallows(&sp, sbdeny[i], 1)), "0");
         }
+    }
+
+    // 3c. WP8 re-audit: ~/.local/share/parnote itself a symlink to
+    // elsewhere (its target denied in the guard, the guard file and the
+    // sandbox), and a path deep beneath an ancestor that exists but never
+    // resolves (a symlink loop) denied, however deep
+    {
+        Os *os = newos(a, 1 << 16);
+        Str dirs[] = {"/home", "/home/v", "/home/v/.local", "/home/v/.local/share",
+                      "/home/v/proj", "/secure", "/secure/pn", "/secure/pn/walletd",
+                      "/secure/pn/run", "/w"};
+        for (iz i = 0; i < countof(dirs); i++) {
+            os_mkdirs(os, *a, dirs[i]);
+        }
+        vlink(os, "/home/v/.local/share/parnote", "/secure/pn");
+        vlink(os, "/w/l2", "/secure/pn");
+        os_write(os, *a, "/w/loop", "x");
+        vlink(os, "/w/loop", "/w/loop");
+        Guard g = newguard(os, a, "/home/v/proj", "/home/v", {}, "", 0);
+        b32 has = 0;
+        for (iz i = 0; i < g.walletd.len; i++) {
+            has |= g.walletd[i] == "/secure/pn";
+        }
+        expect(t, "parnote.rootlink.target", istr(a, has), "1");
+        Str blocked[] = {"/secure/pn/walletd/arti/state.db", "/secure/pn/run/other",
+                         "/w/l2/walletd/x", "/home/v/.local/share/parnote/walletd/x",
+                         "/w/loop/x", "/w/loop/a/b/c/d.txt"};
+        for (iz i = 0; i < countof(blocked); i++) {
+            expect(t, concat(a, "parnote.rootlink.deny.", blocked[i]),
+                   istr(a, guardpath(os, a, &g, blocked[i], 1).deny.data != 0), "1");
+            expect(t, concat(a, "parnote.rootlink.deny.write.", blocked[i]),
+                   istr(a, guardpath(os, a, &g, blocked[i], 0).deny.data != 0), "1");
+        }
+        expect(t, "parnote.rootlink.lex", istr(a, guarddenylex(&g, "/secure/pn/walletd/x").data != 0), "1");
+        Str allowed[] = {"/home/v/proj/a.c", "/w/new/dir/file.txt", "/secure/other.txt"};
+        for (iz i = 0; i < countof(allowed); i++) {
+            expect(t, concat(a, "parnote.rootlink.allow.", allowed[i]),
+                   istr(a, guardpath(os, a, &g, allowed[i], 0).deny.data != 0), "0");
+        }
+        BashGuard bg = {};
+        bg.g       = g;
+        bg.sandbox = SANDBOX_LANDLOCK;
+        bg.peers   = "/tmp/p";
+        BashGuard back = bashguarddecode(a, bashguardencode(a, &bg));
+        expect(t, "parnote.rootlink.guardfile", istr(a, back.ok && back.g.walletd.len == g.walletd.len), "1");
+        SandboxPlan sp = sandboxplan(a, &back, 0);
+        expect(t, "parnote.rootlink.sandbox.read", istr(a, sandboxallows(&sp, "/secure/pn/walletd/keystore.json", 0)), "0");
+        expect(t, "parnote.rootlink.sandbox.write", istr(a, sandboxallows(&sp, "/secure/pn/run/walletd.sock", 1)), "0");
+    }
+
+    // 3d. WP8 re-audit: PARNOTE_WALLETD_DATA_DIR=~/... is normalized one
+    // way for the guard, the engine's wallet lock and Studio's socket check
+    {
+        Os *os = newos(a, 1 << 16);
+        os_mkdirs(os, *a, "/h");
+        addenv(os, a, "PARNOTE_WALLETD_DATA_DIR=~/pdata/./x/..");
+        expect(t, "parnote.datadir.norm", parnote_walletd_dir(os, a, "/h", 0), "/h/pdata");
+        Slice<Str> socks = parnote_walletd_socks(os, a, "/h", 0);
+        expect(t, "parnote.datadir.socks", istr(a, socks.len), "2");
+        expect(t, "parnote.datadir.sock0", socks.len > 0 ? socks[0] : Str{}, "/h/.local/share/parnote/run/walletd.sock");
+        expect(t, "parnote.datadir.sock1", socks.len > 1 ? socks[1] : Str{}, "/h/pdata/run/walletd.sock");
+        Guard g = newguard(os, a, "/w", "/h", {}, "", 0);
+        expect(t, "parnote.datadir.guard",
+               istr(a, guardpath(os, a, &g, "/h/pdata/walletd/x", 1).deny.data != 0), "1");
+        expect(t, "parnote.datadir.gui.none", istr(a, parnote_sockpresent_at(os, *a, "/h")), "0");
+        os_mkdirs(os, *a, "/h/pdata/run");
+        os_write(os, *a, "/h/pdata/run/walletd.sock", "");
+        expect(t, "parnote.datadir.gui.sock", istr(a, parnote_sockpresent_at(os, *a, "/h")), "1");
+        // The engine watches the same path: its lock holds with no Studio
+        Arena  ea = t->perm;
+        CfgEnv v  = newcfgenv(&ea);
+        os_write(v.os, ea, "/r/h.ini", "[desktop]\noffer = all\n");
+        addenv(v.os, &ea, "PROSPERO_TEST_DESKTOP=1");
+        addenv(v.os, &ea, "PARNOTE_WALLETD_DATA_DIR=~/pdata");
+        Engine *e = alloc<Engine>(&ea);
+        e->os  = v.os;
+        e->cfg = newconfig(v.os, &ea, v.scratch, "/r/h.ini", 0);
+        e->ini = e->cfg->ini;
+        e->out = newmailbox(&ea, 1<<16, 0, 0);
+        e->parnote_socks = parnote_walletd_socks(v.os, &ea, "/h", 0);
+        expect(t, "parnote.datadir.engine.free", istr(&ea, deskusable(e, v.scratch)), "1");
+        os_mkdirs(v.os, ea, "/h/pdata/run");
+        os_write(v.os, ea, "/h/pdata/run/walletd.sock", "");
+        expect(t, "parnote.datadir.engine.locked", istr(&ea, deskusable(e, v.scratch)), "0");
     }
 
     // 4. Env stripping for PARNOTE_* and [desktop] offer default + wallet lock

@@ -31304,16 +31304,9 @@ static Engine *newengine(Os *os, Arena *perm, Config *cfg, Str statedir,
     e->parnote_wallet_active = e->parnote_wallet_env;
     #if !defined(_WIN32)
     // walletd's sockets: the default data root's, and a --data-dir's
-    // (PARNOTE_WALLETD_DATA_DIR), which the lock watches (parnote_lock_eval)
-    if (e->home.len) {
-        e->parnote_socks = push(&e->perm, e->parnote_socks,
-                                concat(&e->perm, e->home, "/.local/share/parnote/run/walletd.sock"));
-    }
-    Str wdir = os_getenv(os, &e->perm, "PARNOTE_WALLETD_DATA_DIR");
-    if (wdir.len && wdir[0]=='/') {
-        e->parnote_socks = push(&e->perm, e->parnote_socks,
-                                concat(&e->perm, wdir, "/run/walletd.sock"));
-    }
+    // (PARNOTE_WALLETD_DATA_DIR, normalized as the guard normalizes it),
+    // which the lock watches (parnote_lock_eval)
+    e->parnote_socks = parnote_walletd_socks(os, &e->perm, e->home, 0);
     #endif
     // URL includes refresh in the background now, every ten minutes
     cfgattach(cfg, e->in, 10*e->minute);

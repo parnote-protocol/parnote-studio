@@ -169,7 +169,7 @@ static void test_guard(Test *t)
     Os *os = newos(a, 1<<20);
     Str dirs[] = {
         "/w", "/w/src", "/w/foo", "/x/extra", "/s/sess", "/s/sess/out",
-        "/etc", "/home/u", "/private/tmp/w2",
+        "/etc", "/home/u", "/private", "/private/tmp", "/private/tmp/w2",
     };
     for (iz i = 0; i < countof(dirs); i++) {
         os_mkdirs(os, *a, dirs[i]);
@@ -224,7 +224,9 @@ static void test_guard(Test *t)
         {"out/new.txt",             0, "/w/out/new.txt D"},
         {"out",                     0, "/w/out D"},
         {"inner/x.c",               1, "/w/inner/x.c I"},
-        {"loop/x",                  0, "/w/loop/x I"},  // as a missing name
+        // Beneath an ancestor that exists but never resolves: its real
+        // form is unknown, so the Tier-3 check fails closed (denied)
+        {"loop/x",                  0, "/w/loop/x O"},
         {"/x/extra/f",              0, "/x/extra/f I"},
         {"/x/extrafile",            0, "/x/extrafile O"},
         {"/tmp/w2/f",               0, "/tmp/w2/f I"},

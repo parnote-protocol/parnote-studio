@@ -746,6 +746,25 @@ static b32 parnote_lock_want(ParnoteWalletd *w, b32 sock)
     return sock || w->ipc!=0 || w->phase!=PWD_OFF || parnote_wd_session(w);
 }
 
+// Whether any walletd socket is on disk (anything at a path): the
+// default data root's, or a PARNOTE_WALLETD_DATA_DIR's, normalized as the
+// guard and the engine normalize it (parnote_walletd_socks).
+static b32 parnote_sockpresent_at(Os *os, Arena scratch, Str home)
+{
+    #if defined(_WIN32)
+    (void)os, (void)scratch, (void)home;
+    return 0;
+    #else
+    Slice<Str> socks = parnote_walletd_socks(os, &scratch, home, 0);
+    for (iz i = 0; i < socks.len; i++) {
+        if (os_stat(os, scratch, socks[i]).type != STAT_MISSING) {
+            return 1;
+        }
+    }
+    return 0;
+    #endif
+}
+
 static ParnoteSwap *parnote_wd_swap(ParnoteWalletd *w, Str id)
 {
     for (i32 i = 0; i < w->nswaps; i++) {

@@ -662,6 +662,38 @@ static b32 guardparnotehome(Str h, Str path, b32 win)
     return 0;
 }
 
+// A walletd --data-dir named by PARNOTE_WALLETD_DATA_DIR, normalized the
+// same way everywhere (the guard, the engine's wallet lock, Studio's
+// socket check): "~" expanded, a relative value taken from the home
+// folder, then cleaned. Empty when unset, or with no home for a relative
+// value.
+static Str parnote_walletd_dir(Os *os, Arena *a, Str home, b32 win)
+{
+    Str v = os_getenv(os, a, "PARNOTE_WALLETD_DATA_DIR");
+    if (!v.len) {
+        return {};
+    }
+    Str x = expandhome(a, v, home, win);
+    if (!pathroot(x, win) && !home.len) {
+        return {};
+    }
+    return normpath(a, home.len ? home : Str("/"), x, win);
+}
+
+// walletd's socket paths: the default data root's and a --data-dir's.
+static Slice<Str> parnote_walletd_socks(Os *os, Arena *a, Str home, b32 win)
+{
+    Slice<Str> r = {};
+    if (home.len) {
+        r = push(a, r, normpath(a, home, ".local/share/parnote/run/walletd.sock", win));
+    }
+    Str dir = parnote_walletd_dir(os, a, home, win);
+    if (dir.len) {
+        r = push(a, r, normpath(a, dir, "run/walletd.sock", win));
+    }
+    return r;
+}
+
 // Tier-3 hard denies for Parnote wallet/maker secret paths: *.wal,
 // *.head, admin.sock, keypair*.json, and walletd's secret and state files
 // (keystore.json, walletd.json, walletd.sock, *.job.json, burned_keys.bin,
@@ -705,10 +737,10 @@ static Str guardparnotedeny(Guard *g, Str path)
 }
 
 // The Tier-3 deny of a path judged on the file system: by its lexical
-// form, then its real one (realpathof). Fails closed: a path whose parent
-// exists but cannot be resolved (a symlink loop, no search permission),
-// so that its real form is unknown, is denied rather than judged by its
-// name alone.
+// form, then its real one (realpathof). Fails closed: when the deepest
+// ancestor that exists (a symlink counts, broken or looping) cannot be
+// resolved, so that the path's real form is unknown, it is denied rather
+// than judged by its name alone, however deep beneath that ancestor.
 static Str guardparnotereal(Os *os, Arena *a, Guard *g, Str lex, Str real)
 {
     Str d = guardparnotedeny(g, lex);
@@ -719,12 +751,22 @@ static Str guardparnotereal(Os *os, Arena *a, Guard *g, Str lex, Str real)
     if (d.data) {
         return d;
     }
-    iz slash = lex.len;
-    for (; slash>0 && !issep(lex[slash-1], g->win); slash--) {}
-    Str parent = slash>1 ? takehead(lex, slash-1) : Str{};
-    if (parent.len && !os_realpath(os, a, parent).data &&
-            os_stat(os, *a, parent).type != STAT_MISSING) {
-        return lex;
+    iz  root = pathroot(lex, g->win);
+    Str anc  = lex;
+    for (;;) {
+        iz slash = anc.len;
+        for (; slash>0 && !issep(anc[slash-1], g->win); slash--) {}
+        if (slash-1 < root || slash <= 1) {
+            break;  // up to the root, whose resolving is not in question
+        }
+        anc = takehead(anc, slash-1);
+        b32 there = os_stat(os, *a, anc).type!=STAT_MISSING || os_readlink(os, a, anc).data;
+        if (there) {
+            if (!os_realpath(os, a, anc).data) {
+                return lex;
+            }
+            break;
+        }
     }
     return {};
 }
@@ -832,12 +874,25 @@ static Guard newguard(Os *os, Arena *perm, Str cwd, Str home, Slice<Str> extra,
         Str real   = realpathof(os, perm, normpath(perm, g.cwd, home, win), win);
         g.homereal = real.data && !(real == home) ? real : Str{};
     }
-    Str wdir = os_getenv(os, perm, "PARNOTE_WALLETD_DATA_DIR");
+    // Canonical forms denied besides the lexical ones: the real paths of
+    // ~/.config/parnote and ~/.local/share/parnote themselves (either may
+    // be a symlink to elsewhere), and a walletd --data-dir, lexical and real
+    if (home.len) {
+        Str hn      = normpath(perm, g.cwd, home, win);
+        Str roots[] = {".config/parnote", ".local/share/parnote"};
+        for (iz i = 0; i < countof(roots); i++) {
+            Str lex  = normpath(perm, hn, roots[i], win);
+            Str real = realpathof(os, perm, lex, win);
+            if (real.data && !(real == lex)) {
+                g.walletd = push(perm, g.walletd, real);
+            }
+        }
+    }
+    Str wdir = parnote_walletd_dir(os, perm, home, win);
     if (wdir.len) {
-        Str lex  = normpath(perm, g.cwd, expandhome(perm, wdir, home, win), win);
-        Str real = realpathof(os, perm, lex, win);
-        g.walletd = push(perm, g.walletd, lex);
-        if (real.data && !(real == lex)) {
+        Str real = realpathof(os, perm, wdir, win);
+        g.walletd = push(perm, g.walletd, wdir);
+        if (real.data && !(real == wdir)) {
             g.walletd = push(perm, g.walletd, real);
         }
     }

@@ -182,20 +182,32 @@ static b32 parnote_ishash64(Str h)
     return 1;
 }
 
-// SYNCED only for both nodes answering at the same height with the same,
-// valid top hash. Fails closed: an empty, short, malformed or differing
-// hash, or a height mismatch, is never SYNCED.
+// A hash of zeros only: no block at all.
+static b32 parnote_iszerohash(Str h)
+{
+    for (iz i = 0; i < h.len; i++) {
+        if (h.data[i] != '0') {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+// SYNCED only for both nodes answering at the same height above 0 with
+// the same, valid top hash. Fails closed: an empty, short, malformed,
+// all-zero or differing hash, a height of 0, or a height mismatch, is
+// never SYNCED.
 static b32 parnote_nodes_synced(ParnoteTelemetry const *t)
 {
     if (!t || !t->node_a.ok || !t->node_b.ok) {
         return 0;
     }
-    if (t->node_a.height != t->node_b.height) {
+    if (t->node_a.height <= 0 || t->node_b.height <= 0 || t->node_a.height != t->node_b.height) {
         return 0;
     }
     Str ha = parnote_cstr(t->node_a.top_hash);
     Str hb = parnote_cstr(t->node_b.top_hash);
-    return parnote_ishash64(ha) && parnote_ishash64(hb) && ha == hb;
+    return parnote_ishash64(ha) && parnote_ishash64(hb) && ha == hb && !parnote_iszerohash(ha);
 }
 
 // The top bar's dual-node pill (parnote_drawtopbar), fed only by

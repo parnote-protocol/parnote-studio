@@ -428,17 +428,12 @@ static void parnote_lockhello(Gui *g, GuiHost *h)
     }
 }
 
-// Whether walletd's socket is on disk (anything at the path).
+// Whether a walletd socket is on disk: the default one, or one under a
+// PARNOTE_WALLETD_DATA_DIR (parnote_sockpresent_at).
 static b32 parnote_sockpresent(Gui *g)
 {
-    Arena a    = g->frame;
-    Str   path = parnote_ipc_path(&a, userhome(g->os, &a));
-    #if defined(_WIN32)
-    (void)path;
-    return 0;
-    #else
-    return path.len && os_stat(g->os, a, path).type != STAT_MISSING;
-    #endif
+    Arena a = g->frame;
+    return parnote_sockpresent_at(g->os, a, userhome(g->os, &a));
 }
 
 // The engines' lock follows walletd's presence (parnote_lock_want),

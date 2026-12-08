@@ -33,7 +33,8 @@ The desktop tool, which lets an agent see the screen and drive the mouse
 and keyboard, is off by default: `[desktop] offer` defaults to `none`.
 While `parnote-walletd` is there, it is locked off whatever the settings
 say, failing closed: each engine checks itself whether walletd's socket
-(`~/.local/share/parnote/run/walletd.sock`, live or stale) is on disk, so
+(`~/.local/share/parnote/run/walletd.sock`, or `run/walletd.sock` under a
+`PARNOTE_WALLETD_DATA_DIR`, live or stale) is on disk, so
 the lock holds in a headless engine, in Contributor mode and with every
 Parnote pane hidden; Studio also tells each engine with `wallet.lock`
 while it is connected to walletd at all, locked or not, and a disconnect,
@@ -54,11 +55,14 @@ grants them: wallet files
 `burned_keys.bin`, `key_allocator.json`), the `~/.config/parnote` and
 `~/.local/share/parnote` folders (walletd's data directory `walletd/` and
 socket directory `run/` are inside the latter), and a walletd
-`--data-dir` named by `PARNOTE_WALLETD_DATA_DIR`. Paths are compared in
+`--data-dir` named by `PARNOTE_WALLETD_DATA_DIR` (`~` expanded, a
+relative value taken from the home folder). Paths are compared in
 canonical form, symlinks resolved, against the home folder as given and
-as its real path, so neither a symlinked `$HOME`, a link into a denied
-folder nor a relative path reaches them; a path whose parent cannot be
-resolved is denied.
+as its real path, and against the real paths of `~/.config/parnote` and
+`~/.local/share/parnote` themselves, so neither a symlinked `$HOME`, a
+symlinked Parnote folder, a link into a denied folder nor a relative path
+reaches them; a path beneath an existing ancestor that cannot be resolved
+(a symlink loop, say) is denied, however deep.
 
 ## walletd and Tor
 
