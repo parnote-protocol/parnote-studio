@@ -4,6 +4,20 @@
 // This is free and unencumbered software released into the public domain.
 #include <stdio.h>
 #include <stdlib.h>
+#if !defined(_WIN32)
+// The walletd client's socket transport and its tests' fake walletd
+// (parnote_ipc.cpp, test/parnote_test.cpp) use the real system
+#  include <errno.h>
+#  include <fcntl.h>
+#  include <poll.h>
+#  include <pthread.h>
+#  include <signal.h>
+#  include <sys/socket.h>
+#  include <sys/stat.h>
+#  include <sys/un.h>
+#  include <time.h>
+#  include <unistd.h>
+#endif
 #if PROSPERO_GUI
 #  include "md4c.h"
 #endif
@@ -874,6 +888,8 @@ static Str istr(Arena *a, i64 v)
 #  include "test/gemma_test.cpp"
 #  include "test/gemmachat_test.cpp"
 #endif
+#include "parnote_ipc.h"
+#include "parnote_ipc.cpp"
 #include "test/parnote_test.cpp"
 
 int main()

@@ -209,6 +209,7 @@ enum : u32 {
                         // a line with its section
     TASK_FS,            // a file worker's answer, or beat after holding (guifs):
                         // fsdone's, making no frame of its own
+    TASK_PARNOTE_SAVED, // Export Receipt JSON's path (id its ask), empty if cancelled
 };
 
 // Item rectangles the scripted checklist aims at
@@ -1669,6 +1670,7 @@ struct GuiLater {
 };
 
 struct Builtin;
+#include "parnote_ipc.h"
 #include "parnote_ui.h"
 
 struct Gui {
@@ -2611,6 +2613,9 @@ static void     navjump(Gui *);
 static void     memgauges(Gui *, Str *, i64 *);
 static void     navtrack(Gui *);
 static void     parnote_http_record(Gui *, Record);
+static void     parnote_ipc_record(Gui *, Record);
+static void     parnote_lockhello(Gui *, GuiHost *);
+static void     parnote_saved(Gui *, Record);
 static b32      navgo(Gui *, i32);
 static NavSpot *navwhereto(Gui *, i32);
 static Str      navname(Gui *, Arena *, NavSpot *);
@@ -7639,6 +7644,9 @@ static void onreply(Gui *g, GuiHost *h, Arena scratch, EvRec *r, Str line)
         }
         return;
 
+    case CMD_WALLETLOCK:
+        return;  // Parnote: nothing to show, the lock is the engine's
+
     case CMD_STATUS:
         if (q.h && q.h->updating==UPD_CHECKING) {
             updatestatus(g, q.h, ok && !jsonint(jsonget(j, "turns"), 0) &&
@@ -9509,6 +9517,7 @@ static b32 guiapply(Gui *g, GuiHost *h, Arena a, EvRec *r, Str line)
         if (h == g->main) {
             blhello(g);
         }
+        parnote_lockhello(g, h);  // an open walletd session, told again
         return 1;
     case EV_SESSIONS:
         onsessions(g, h, r->root);
@@ -11860,6 +11869,7 @@ static void ontask(Gui *g, Record r)
     case TASK_SAVED:
     case TASK_OPENED:
     case TASK_ATTACH:
+    case TASK_PARNOTE_SAVED:
         if (nodialog) {
             if (r.type==g->pask.type && r.id==g->pask.id) {
                 pathfallback(g);  // its answer comes later, as this type
@@ -11877,6 +11887,9 @@ static void ontask(Gui *g, Record r)
         break;
     }
     switch (r.type) {
+    case TASK_PARNOTE_SAVED:
+        parnote_saved(g, r);
+        return;
     case TASK_SAVED:
         if (x->state==EXP_ASKING && r.id==x->ask) {
             if (r.data.len) {
@@ -13472,12 +13485,14 @@ static void setpane(Gui *, i32, b32);
 static void drawparnote_telemetry(Gui *);
 static void drawparnote_maker(Gui *);
 static void drawparnote_swap(Gui *);
+static void drawparnote_inspector(Gui *);
 static void parnote_poll_tick(Gui *);
 static void parnote_drawtopbar(Gui *, Arena);
 
 #include "parnote_plot.h"
 #include "ime.cpp"
 #include "ui.cpp"
+#include "parnote_ipc.cpp"
 #include "parnote_ui.cpp"
 #include "term.cpp"
 #include "files.cpp"
@@ -14121,6 +14136,16 @@ static void drainmail(Gui *g, i64 now)
                 continue;
             }
             ontask(g, r);
+            other = 1;
+        }
+    }
+
+    // walletd's frames and its connection's end, from the reader thread
+    // of parnote_ipc.cpp, which never wakes the GUI while walletd is quiet
+    if (g->parnote.ipcbox) {
+        Mail m = mailtake(g->parnote.ipcbox);
+        for (Record r = mailnext(&m); r.ok; r = mailnext(&m)) {
+            parnote_ipc_record(g, r);
             other = 1;
         }
     }
@@ -33994,6 +34019,9 @@ static i32 gui_main(Os *os, Arena mem, Str *args, i32 nargs)
     g->inbox  = newmailbox(&g->perm, g->inboxcap, wakegui, os);
     g->outbox = newmailbox(&g->perm, 1<<16, 0, 0);
     g->tasks  = newmailbox(&g->perm, 1<<16, wakegui, os);
+    // walletd's frames, up to 64 KiB each, have a mailbox of their own:
+    // without one walletd just shows as not connected
+    g->parnote.ipcbox = newmailbox(&g->perm, 1<<18, wakegui, os);
     if (!g->inbox || !g->outbox || !g->tasks) {
         os_print(os, 2, "prospero: could not create mailboxes\n");
         return 2;
@@ -34201,6 +34229,10 @@ static i32 gui_main(Os *os, Arena mem, Str *args, i32 nargs)
         // (POSIX: its reaper), as a tool's would
         os_kill(os, g->proc, 1);
         os_procfree(os, g->proc);
+    }
+    if (g->parnote.wd.ipc) {
+        parnote_ipc_close(g->parnote.wd.ipc);  // its reader thread frees it
+        g->parnote.wd.ipc = 0;
     }
     for (i32 i = 0; i < PARNOTE_HTTP_COUNT; i++) {
         if (g->parnote.slots[i].http) {

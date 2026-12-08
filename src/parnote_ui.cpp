@@ -1,5 +1,8 @@
-// Parnote Studio read-only panes (Telemetry, Maker, Swap) and async polling.
-// Zero STL, zero implot.h (calls C-ABI functions from parnote_plot.h).
+// Parnote Studio panes (Telemetry, Maker, Swap, Inspector), their async
+// polling, the top bar's node and Tor pills, and the walletd connection
+// (parnote_ipc.cpp) behind the Swap and Inspector panes and the engine's
+// wallet lock. Zero STL, zero implot.h (calls C-ABI functions from
+// parnote_plot.h).
 
 static void parnote_ui_ensure(Gui *g)
 {
@@ -9,7 +12,13 @@ static void parnote_ui_ensure(Gui *g)
     g->parnote.inited        = 1;
     g->parnote.start_ticks   = g->sched.now;
     g->parnote.swap_sell_sol = 1;
+    g->parnote.inspsel       = -1;
+    g->parnote.wd.current    = -1;
+    g->parnote.wd.torseq     = -1;
+    g->parnote.wd.receiptcap = PIPC_MAXFRAME;
+    g->parnote.wd.receipt    = alloc<u8>(&g->perm, PIPC_MAXFRAME);
     parnote_copy_cstr(g->parnote.swap_amount, sizeof(g->parnote.swap_amount), "1.0");
+    parnote_copy_cstr(g->parnote.swap_slippage, sizeof(g->parnote.swap_slippage), "100");
 }
 
 static Str parnote_cfg_url(Gui *g, char const *key, char const *dflt)
@@ -87,9 +96,12 @@ static void parnote_start_polls(Gui *g, Arena scratch)
     }
 }
 
+static void parnote_wd_tick(Gui *g);
+
 static void parnote_poll_tick(Gui *g)
 {
     parnote_ui_ensure(g);
+    parnote_wd_tick(g);
     if (!g->parnote.vis_telemetry && !g->parnote.vis_maker && !g->parnote.vis_swap) {
         return;
     }
@@ -190,20 +202,23 @@ static void parnote_http_record(Gui *g, Record r)
     }
 }
 
+static void parnote_torpill(Gui *, Arena);
+
 // The top bar's Parnote controls, after the menus (drawmenubar): the
 // three workspaces as buttons, the one in use highlighted, each with its
-// Ctrl/Cmd+1 to +3 in its tip, then the dual-node pill. The pill only
-// reads what Telemetry last polled: it starts no request of its own
-// (parnote_poll_tick polls only while a Parnote pane is shown), and a
-// click on it shows Telemetry, which then polls.
+// Ctrl/Cmd+1 to +3 in its tip, then the dual-node pill and the Tor pill.
+// The node pill only reads what Telemetry last polled: it starts no
+// request of its own (parnote_poll_tick polls only while a Parnote pane
+// is shown), and a click on it shows Telemetry, which then polls. The
+// Tor pill reads only walletd's net.state (parnote_torpill).
 static void parnote_drawtopbar(Gui *g, Arena scratch)
 {
     parnote_ui_ensure(g);
     static i32 const modes[] = {PRESET_TAKER, PRESET_MAKER, PRESET_CONTRIBUTOR};
     static char const * const tips[] = {
-        "swap quote preview beside dual-node Telemetry",
-        "maker book, spreads and oracle charts beside Telemetry",
-        "the coding workspace, with Telemetry in the right column",
+        "the walletd swap flow beside dual-node Telemetry over the Inspector",
+        "maker book, spreads and oracle charts beside Telemetry and the Inspector",
+        "the coding workspace, with Telemetry and the Inspector in the right column",
     };
     static_assert(countof(tips) == countof(modes));
 
@@ -256,6 +271,7 @@ static void parnote_drawtopbar(Gui *g, Arena scratch)
         setpane(g, PANE_TELEMETRY, 1);
         g->parnote.next_poll = 0;
     }
+    parnote_torpill(g, scratch);
 }
 
 // A dimmed line for a pane or table that has nothing to show yet.
@@ -399,6 +415,24 @@ static void drawparnote_maker(Gui *g)
         ImGui::EndTable();
     }
 
+    // walletd's read-only maker inventory (maker.inventory), asked once
+    // a connection: Milestone 2 keeps maker admin actions out of the GUI
+    ParnoteWalletd *w = &g->parnote.wd;
+    if (w->phase==PWD_READY && !g->parnote.invasked) {
+        g->parnote.invasked = parnote_wd_inventory(w, g->os, g->frame);
+    }
+    ImGui::Spacing();
+    if (w->phase != PWD_READY) {
+        ImGui::TextDisabled("walletd maker inventory: walletd is not connected.");
+    } else if (!w->invgot) {
+        ImGui::TextDisabled("walletd maker inventory: asking...");
+    } else if (!w->invenabled) {
+        ImGui::TextDisabled("walletd maker inventory: off (%s).",
+                            w->invreason[0] ? w->invreason : "no reason given");
+    } else {
+        ImGui::TextDisabled("walletd maker inventory: on.");
+    }
+
     ImGui::Spacing();
     if (!m->hist_count) {
         parnote_empty("No quote history yet: the spread and oracle charts fill in "
@@ -412,52 +446,703 @@ static void drawparnote_maker(Gui *g)
                         m->ts, m->spot_hist, m->ma_hist, m->rr_hist, m->hist_count);
 }
 
+
+// parnote-walletd: connection, wallet lock, records
+
+// Whether a Parnote pane is in front somewhere: while none is, nothing
+// retries a walletd that is not there, so an idle window never wakes.
+static b32 parnote_anyvisible(Gui *g)
+{
+    ParnoteUi *p = &g->parnote;
+    return p->vis_telemetry || p->vis_maker || p->vis_swap || p->vis_inspector;
+}
+
+// Tell each engine that can hear it whether walletd holds an open wallet
+// session (wallet.lock, WP5): the desktop tool is off while it does.
+// Only hosts up and offering the cap: an older engine never had the tool
+// lock to begin with, and is left as it is.
+static void parnote_lockengines(Gui *g, b32 active, GuiHost *only)
+{
+    if (g->enginekind == ENGINE_FAKE) {
+        return;
+    }
+    for (GuiHost *h = g->hosts; h; h = h->next) {
+        if ((only && h!=only) || h->closing || !hostcap(h, "wallet.lock")) {
+            continue;
+        }
+        if (!only && !h->up) {
+            continue;
+        }
+        Arena a = newarena(g->cmdr);
+        Buf   b(&a, 64);
+        EvOut w = cmdopen(g, &b, CMD_WALLETLOCK, 0, h);
+        putkey(&w.json, "active");
+        putbool(&w.json, active);
+        cmdsend(g, &w, a);
+    }
+}
+
+// A host said hello: it hears of an open session at once, as one that
+// was there all along heard of it as it opened.
+static void parnote_lockhello(Gui *g, GuiHost *h)
+{
+    if (g->parnote.locksent) {
+        parnote_lockengines(g, 1, h);
+    }
+}
+
+// The engines' lock follows walletd's session, changes only.
+static void parnote_locksync(Gui *g)
+{
+    b32 want = parnote_wd_session(&g->parnote.wd);
+    if (want != g->parnote.locksent) {
+        g->parnote.locksent = want;
+        parnote_lockengines(g, want, 0);
+    }
+}
+
+// Connect to walletd when not connected: once at start, then, while a
+// Parnote pane shows, again after 2 s doubling to 30 s.
+static void parnote_wd_tick(Gui *g)
+{
+    ParnoteUi      *p = &g->parnote;
+    ParnoteWalletd *w = &p->wd;
+    if (g->enginekind==ENGINE_FAKE || !p->ipcbox) {
+        return;
+    }
+    if (!w->ipc) {
+        b32 due = !p->wdtried || (parnote_anyvisible(g) && g->sched.now >= w->nextretry);
+        if (due) {
+            p->wdtried = 1;
+            Arena a    = g->frame;
+            Str   path = parnote_ipc_path(&a, userhome(g->os, &a));
+            char  why[160];
+            why[0] = 0;
+            w->ipc = parnote_ipc_open(path, p->ipcbox, PIPC_REC_FRAME, ++w->gen, 1, 0,
+                                      why, sizeof(why));
+            if (w->ipc) {
+                p->invasked = 0;
+                parnote_wd_connected(w, g->os, a);
+            } else {
+                parnote_copy_cstr(w->err, sizeof(w->err), parnote_cstr(why));
+                i64 b = w->backoff_us*2;
+                w->backoff_us = b<2000000 ? 2000000 : b>30000000 ? 30000000 : b;
+                w->nextretry  = g->sched.now + w->backoff_us;
+            }
+            scheddirty(&g->sched);
+        }
+        if (!w->ipc && parnote_anyvisible(g)) {
+            schedat(&g->sched, w->nextretry, DUE_APP);
+        }
+    }
+    parnote_locksync(g);
+}
+
+static void parnote_ipc_record(Gui *g, Record r)
+{
+    ParnoteUi      *p = &g->parnote;
+    ParnoteWalletd *w = &p->wd;
+    parnote_ui_ensure(g);
+    if (r.id!=w->gen || !w->ipc) {
+        return;  // a connection let go already
+    }
+    Arena a = g->frame;
+    if (r.type == PIPC_REC_FRAME) {
+        parnote_wd_frame(w, g->os, a, r.data, g->sched.now);
+    } else if (r.type == PIPC_REC_END) {
+        parnote_wd_end(w, r.data);
+        w->backoff_us = 0;
+        w->nextretry  = g->sched.now + 2000000;
+    }
+    parnote_locksync(g);
+    scheddirty(&g->sched);
+}
+
+// Export Receipt JSON's answer: write what receipt.get returned.
+static void parnote_saved(Gui *g, Record r)
+{
+    ParnoteUi      *p = &g->parnote;
+    ParnoteWalletd *w = &p->wd;
+    if (r.id != p->saveask || !r.data.len) {
+        return;  // another ask's, or cancelled
+    }
+    Arena a    = g->frame;
+    Str   body = concat(&a, Str(w->receipt, w->receiptlen), "\n");
+    if (!w->receiptlen) {
+        parnote_copy_cstr(p->savestatus, sizeof(p->savestatus), "No receipt to export");
+    } else if (!os_write(g->os, a, r.data, body)) {
+        parnote_copy_cstr(p->savestatus, sizeof(p->savestatus),
+                          concat(&a, "Cannot write ", r.data));
+    } else {
+        parnote_copy_cstr(p->savestatus, sizeof(p->savestatus),
+                          concat(&a, "Exported to ", r.data));
+    }
+    scheddirty(&g->sched);
+}
+
+// Formatting
+
+static i32 parnote_decimals(Str asset)
+{
+    return asset=="SOL" ? 9 : 12;  // every Zephyr asset has 12 (MAKER_API.md)
+}
+
+// Atomic units as a decimal: "1500000000" with 9 decimals is "1.5".
+// Anything not a plain amount comes back as it is.
+static Str parnote_fmtatomic(Arena *a, Str dec, i32 decimals)
+{
+    if (!parnote_isdec(dec)) {
+        return dec;
+    }
+    Buf b(a, dec.len + decimals + 4);
+    iz  whole = dec.len - decimals;
+    if (whole <= 0) {
+        putbyte(&b, '0');
+    } else {
+        print(&b, takehead(dec, whole));
+    }
+    iz last = -1;  // the last nonzero fraction digit
+    for (iz i = 0; i < decimals; i++) {
+        iz k = whole + i;
+        if (k>=0 && dec.data[k]!='0') {
+            last = i;
+        }
+    }
+    if (last >= 0) {
+        putbyte(&b, '.');
+        for (iz i = 0; i <= last; i++) {
+            iz k = whole + i;
+            putbyte(&b, k<0 ? (u8)'0' : dec.data[k]);
+        }
+    }
+    return finish(&b);
+}
+
+// The side of a pair that is not SOL, from its escrow tag (zephyr:ZPH).
+static Str parnote_assetof(Str pair)
+{
+    iz colon = find(pair, ":");
+    return colon>=0 ? cuthead(pair, colon+1) : pair;
+}
+
+// What an E_* code means for the person at the Swap pane (L4 only: the
+// wire keeps the code, which shows beneath).
+static char const *parnote_errtext(Str code)
+{
+    struct { char const *code, *text; } const t[] = {
+        {"E_LOCKED",            "walletd's wallet is locked: unlock it where walletd runs."},
+        {"E_BOUNDS",            "Outside walletd's policy bounds (walletd.json)."},
+        {"E_QUOTE_STALE",       "The maker's firm quote changed or is expiring: prepare again."},
+        {"E_NODES_DIVERGED",    "Node A and Node B disagree, or none is configured: walletd refuses."},
+        {"E_NODE_UNREACHABLE",  "A Zephyr node did not answer walletd over Tor."},
+        {"E_TOR_DOWN",          "Tor (arti) is not READY: walletd made no network call."},
+        {"E_DEADLINE",          "The quote's timelock windows are unsafe."},
+        {"E_MAKER_UNREACHABLE", "The maker did not answer walletd over Tor."},
+        {"E_CAPACITY",          "Too many intents wait for confirmation."},
+        {"E_IDEMPOTENT_REPLAY", "walletd saw this request already."},
+        {"E_PARAMS",            "walletd refused a field Studio sent."},
+        {"STUDIO_REFUSED",      "Studio's own check of walletd's answer failed, so nothing is shown."},
+    };
+    for (iz i = 0; i < countof(t); i++) {
+        if (code == parnote_cstr(t[i].code)) {
+            return t[i].text;
+        }
+    }
+    return "walletd refused the prepare.";
+}
+
+static u32 parnote_torcolor(Gui *g, i32 tor)
+{
+    return tor==PTOR_READY   ? g->pal->ok :
+           tor==PTOR_BLOCKED ? g->pal->bad :
+           tor==PTOR_BOOTSTRAPPING ? g->pal->amber : g->pal->dim;
+}
+
+// The second pill, after ZPH's: Tor as walletd's net.state last said,
+// or NO WALLETD. A click shows the Inspector at its Network section.
+static void parnote_torpill(Gui *g, Arena scratch)
+{
+    ParnoteWalletd *w   = &g->parnote.wd;
+    i32             tor = w->phase==PWD_OFF ? PTOR_NONE : w->tor;
+    Arena           a   = scratch;
+    Str label = concat(&a, concat(&a, "Tor (arti): ", parnote_tornames[tor]), "##torpill");
+    ImGui::PushStyleColor(ImGuiCol_Text, parnote_torcolor(g, tor));
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
+    b32 open = ImGui::SmallButton((char const *)label.data);
+    ImGui::PopStyleColor(2);
+    itemnamed(g, "parnote tor pill");
+    itemtip("%s", tor==PTOR_READY
+        ? "walletd's Tor is READY, strict fail-closed: every swap byte goes over arti. "
+          "Click for the Inspector."
+        : tor==PTOR_BOOTSTRAPPING
+        ? "walletd's Tor is bootstrapping: Prepare waits for READY. Click for the Inspector."
+        : tor==PTOR_BLOCKED
+        ? "walletd's Tor is BLOCKED: walletd sends nothing, with no clear-net fallback. "
+          "Click for the Inspector."
+        : "No walletd connected: the Swap pane cannot prepare. Click for the Inspector.");
+    if (open) {
+        setpane(g, PANE_INSPECTOR, 1);
+        g->parnote.inspnet       = 1;
+        g->parnote.wd.nextretry  = 0;  // and try walletd again now
+        scheddirty(&g->sched);
+    }
+}
+
+// One label and value row of a two-column table.
+static void parnote_row(char const *label, Str value)
+{
+    ImGui::TableNextRow();
+    ImGui::TableNextColumn();
+    ImGui::TextDisabled("%s", label);
+    ImGui::TableNextColumn();
+    if (value.len) {
+        ImGui::TextUnformatted((char const *)value.data, (char const *)value.data + value.len);
+    } else {
+        ImGui::TextUnformatted("-");
+    }
+}
+
+static Str parnote_jsonshow(Json *v)
+{
+    return v->type==JSON_STRING ? v->str : v->type==JSON_MISSING ? Str{} : v->raw;
+}
+
+// A checked summary's rows, read again from its canonical form.
+static void parnote_summary(Gui *g, Arena scratch, ParnoteSwap *s)
+{
+    Arena   a = scratch;
+    JsonDoc d = jsonparse(&a, Str((u8 *)s->jcs, s->jcslen));
+    if (!d.ok) {
+        return;
+    }
+    Json *j      = d.root;
+    Str   pair   = jsonstr(jsonget(j, "pair"));
+    Str   asset  = parnote_assetof(pair);
+    b32   sellsol = jsonstr(jsonget(j, "direction")) == "sol_to_zph";
+    Str   insym  = sellsol ? Str("SOL") : asset;
+    Str   outsym = sellsol ? asset : Str("SOL");
+    i32   indec  = parnote_decimals(insym);
+    i32   outdec = parnote_decimals(outsym);
+    auto  amt = [&](char const *key, Str sym, i32 dec) {
+        Str v = jsonstr(jsonget(j, parnote_cstr(key)));
+        return v.len ? concat(&a, concat(&a, parnote_fmtatomic(&a, v, dec), " "), sym) : Str{};
+    };
+    if (!ImGui::BeginTable("##SwapSummary", 2, ImGuiTableFlags_RowBg |
+                           ImGuiTableFlags_SizingStretchProp)) {
+        return;
+    }
+    ImGui::TableSetupColumn("Field", ImGuiTableColumnFlags_WidthFixed, 200*g->scale);
+    ImGui::TableSetupColumn("Value");
+    parnote_row("Network",            jsonstr(jsonget(j, "network")));
+    parnote_row("Pair",               pair);
+    parnote_row("Direction",          jsonstr(jsonget(j, "direction")));
+    parnote_row("Amount in",          amt("amount_in", insym, indec));
+    parnote_row("Quoted out",         amt("quoted_out", outsym, outdec));
+    parnote_row("Minimum out",        amt("min_out", outsym, outdec));
+    parnote_row("Max slippage (bps)", parnote_jsonshow(jsonget(j, "max_slippage_bps")));
+    if (jsonget(j, "taker_role")->type == JSON_STRING) {
+        // The fee lines walletd checked against the maker's own math
+        parnote_row("Your role",         jsonstr(jsonget(j, "taker_role")));
+        parnote_row("You lock (SOL)",    amt("taker_sol_debit_lamports", "SOL", 9));
+        parnote_row("You receive (SOL)", amt("taker_sol_credit_lamports", "SOL", 9));
+        parnote_row("Escrow vault",      amt("vault_required_lamports", "SOL", 9));
+        parnote_row("Deployer fee (bps)", parnote_jsonshow(jsonget(j, "deployer_fee_bps")));
+    }
+    parnote_row("Deployer fee",       amt("deployer_fee_lamports", "SOL", 9));
+    parnote_row("Claim stipend",      amt("claim_stipend_lamports", "SOL", 9));
+    parnote_row("Maker",              jsonstr(jsonget(j, "maker_id")));
+    parnote_row("Firm quote",         jsonstr(jsonget(j, "firm_quote_id")));
+    parnote_row("Ready window (s)",   parnote_jsonshow(jsonget(j, "t0_offset_s")));
+    parnote_row("Claim window (s)",   parnote_jsonshow(jsonget(j, "claim_window_s")));
+    parnote_row("T_2 offset (s)",     parnote_jsonshow(jsonget(j, "t2_offset_s")));
+    parnote_row("Zephyr confirmations", parnote_jsonshow(jsonget(j, "target_min_conf")));
+    parnote_row("Node A height", parnote_jsonshow(jsonget(jsonget(j, "node_a"), "height")));
+    parnote_row("Node B height", parnote_jsonshow(jsonget(jsonget(j, "node_b"), "height")));
+    parnote_row("Summary digest", parnote_cstr(s->digest));
+    ImGui::EndTable();
+}
+
+// The prepare Studio would send now, from the pane's fields and the
+// maker's announcement and indicative quote. Its why, if it cannot go.
+static Str parnote_buildprep(Gui *g, Arena *a, ParnotePrepareReq *r)
+{
+    ParnoteUi         *p    = &g->parnote;
+    ParnoteMakerState *m    = &p->maker;
+    i32                pair = p->swap_pair;
+    *r = {};
+    if (pair<0 || pair>=countof(parnote_swap_assets)) {
+        return "pick a pair";
+    }
+    Str asset  = parnote_cstr(parnote_swap_assets[pair]);
+    Str insym  = p->swap_sell_sol ? Str("SOL") : asset;
+    Str outsym = p->swap_sell_sol ? asset : Str("SOL");
+    parnote_copy_cstr(r->pair, sizeof(r->pair), concat(a, "zephyr:", asset));
+    parnote_copy_cstr(r->direction, sizeof(r->direction),
+                      p->swap_sell_sol ? Str("sol_to_zph") : Str("zph_to_sol"));
+    parnote_copy_cstr(r->maker_id, sizeof(r->maker_id), parnote_cstr(m->maker_id));
+    Int bps = parseint(trim(parnote_cstr(p->swap_slippage)));
+    r->max_slippage_bps = bps.ok ? bps.val : -1;
+    if (!parnote_amount_atomic(parnote_cstr(p->swap_amount), parnote_decimals(insym),
+                               r->amount_in, sizeof(r->amount_in))) {
+        return "enter a positive amount, with at most the asset's decimals";
+    }
+    Float amt = parsefloat(parnote_cstr(p->swap_amount));
+    ParnoteSwapPreview pv = parnote_compute_swap_preview(m, pair, p->swap_sell_sol,
+                                                         amt.ok ? amt.val : 0.0);
+    Str minout = trim(parnote_cstr(p->swap_minout));
+    if (minout.len) {
+        if (!parnote_amount_atomic(minout, parnote_decimals(outsym),
+                                   r->min_out, sizeof(r->min_out))) {
+            return "the minimum output is not a positive amount";
+        }
+    } else if (pv.valid) {
+        f64 scale = outsym=="SOL" ? 1e9 : 1e12;
+        i64 least = parnote_min_out(pv.out_amount*scale, r->max_slippage_bps);
+        if (least > 0) {
+            Buf b(a, 24);
+            print(&b, least);
+            parnote_copy_cstr(r->min_out, sizeof(r->min_out), finish(&b));
+        }
+    }
+    Buf rates(a, 64);
+    printfloat(&rates, pv.bid_rate, 8);
+    putbyte(&rates, '/');
+    printfloat(&rates, pv.ask_rate, 8);
+    parnote_copy_cstr(r->quote_id, sizeof(r->quote_id),
+                      pv.valid ? parnote_viewid(a, r, finish(&rates)) : Str{});
+    return parnote_wd_prepwhy(&p->wd, r);
+}
+
+static void parnote_showerr(Gui *g, ParnoteWalletd *w)
+{
+    if (!w->preperr[0]) {
+        return;
+    }
+    ImGui::PushStyleColor(ImGuiCol_Text, g->pal->bad);
+    ImGui::TextWrapped("%s", parnote_errtext(parnote_cstr(w->prepcode)));
+    ImGui::PopStyleColor();
+    ImGui::TextDisabled("%s", w->preperr);
+}
+
 static void drawparnote_swap(Gui *g)
 {
     parnote_ui_ensure(g);
-    ParnoteMakerState *m = &g->parnote.maker;
+    ParnoteUi         *p = &g->parnote;
+    ParnoteMakerState *m = &p->maker;
+    ParnoteWalletd    *w = &p->wd;
+    Arena              a = g->frame;
 
-    ImGui::TextDisabled("Read-only quote preview: nothing is signed and no key is held.");
+    ImGui::TextDisabled("Studio prepares; only walletd's own confirmer can approve. "
+                        "No key is held here.");
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::Spacing();
 
     f32 field = 220 * g->scale;
     ImGui::SetNextItemWidth(field);
-    ImGui::Combo("Pair", &g->parnote.swap_pair, parnote_swap_labels,
-                 countof(parnote_swap_labels));
-    i32 dir = g->parnote.swap_sell_sol ? 0 : 1;
+    ImGui::Combo("Pair", &p->swap_pair, parnote_swap_labels, countof(parnote_swap_labels));
+    i32 dir = p->swap_sell_sol ? 0 : 1;
     if (ImGui::RadioButton("Sell SOL", dir == 0)) {
-        g->parnote.swap_sell_sol = 1;
+        p->swap_sell_sol = 1;
     }
+    itemtip("sol_to_zph: you lock SOL in the escrow and receive the paired asset");
     ImGui::SameLine();
     if (ImGui::RadioButton("Buy SOL", dir == 1)) {
-        g->parnote.swap_sell_sol = 0;
+        p->swap_sell_sol = 0;
     }
+    itemtip("zph_to_sol: you send the paired asset and receive SOL from the escrow");
     ImGui::SetNextItemWidth(field);
-    ImGui::InputText("Amount", g->parnote.swap_amount, sizeof(g->parnote.swap_amount),
+    ImGui::InputText("Amount", p->swap_amount, sizeof(p->swap_amount),
                      ImGuiInputTextFlags_CharsDecimal);
     itemtip("What you give: SOL when selling SOL, the paired asset when buying SOL");
+    ImGui::SetNextItemWidth(field);
+    ImGui::InputText("Max slippage (bps)", p->swap_slippage, sizeof(p->swap_slippage),
+                     ImGuiInputTextFlags_CharsDecimal);
+    itemtip("The minimum output is the indicative estimate less this many basis points. "
+            "walletd caps it by its own policy.");
+    ImGui::SetNextItemWidth(field);
+    ImGui::InputText("Minimum out (optional)", p->swap_minout, sizeof(p->swap_minout),
+                     ImGuiInputTextFlags_CharsDecimal);
+    itemtip("An explicit minimum output, in whole units: overrides the slippage estimate");
 
-    Float amt = parsefloat(parnote_cstr(g->parnote.swap_amount));
+    Float amt = parsefloat(parnote_cstr(p->swap_amount));
     ParnoteSwapPreview pv = parnote_compute_swap_preview(
-        m, g->parnote.swap_pair, g->parnote.swap_sell_sol, amt.ok ? amt.val : 0.0);
+        m, p->swap_pair, p->swap_sell_sol, amt.ok ? amt.val : 0.0);
+    ImGui::Spacing();
+    if (pv.valid) {
+        char const *out_sym = p->swap_sell_sol ? parnote_swap_assets[p->swap_pair] : "SOL";
+        ImGui::Text("Indicative bid / ask: %.6f / %.6f", pv.bid_rate, pv.ask_rate);
+        ImGui::Text("Estimated output:     %.6f %s", pv.out_amount, out_sym);
+    } else if (!amt.ok || amt.val <= 0.0) {
+        ImGui::TextDisabled("Enter a positive amount to preview an indicative quote.");
+    } else {
+        ImGui::TextDisabled(m->err[0] ? "No indicative quote: the maker did not answer. Open "
+                                        "Maker to see why, or wait for the next poll."
+                                      : "Waiting for an indicative maker quote...");
+    }
+
+    ImGui::Spacing();
+    ParnotePrepareReq req = {};
+    Str               why = parnote_buildprep(g, &a, &req);
+    if (why.len) {
+        ImGui::BeginDisabled();
+    }
+    b32 prep = ImGui::Button("Prepare Swap");
+    if (why.len) {
+        ImGui::EndDisabled();
+    }
+    itemtip("walletd re-fetches the firm quote over Tor, checks its bounds and both "
+            "Zephyr nodes, and returns a summary with a 6-digit confirm code");
+    if (why.len) {
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Text, g->pal->amber);
+        ImGui::TextWrapped("Prepare is off: %.*s", (int)why.len, (char const *)why.data);
+        ImGui::PopStyleColor();
+    } else if (w->prepid) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("Preparing: walletd is fetching the firm quote over Tor...");
+    }
+    if (prep && !why.len) {
+        parnote_wd_prepare(w, g->os, a, &req);
+    }
+    parnote_showerr(g, w);
 
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::Spacing();
-    if (pv.valid) {
-        char const *in_sym  = g->parnote.swap_sell_sol ? "SOL" : parnote_swap_assets[g->parnote.swap_pair];
-        char const *out_sym = g->parnote.swap_sell_sol ? parnote_swap_assets[g->parnote.swap_pair] : "SOL";
-        ImGui::Text("Indicative Bid / Ask: %.6f / %.6f", pv.bid_rate, pv.ask_rate);
-        ImGui::Text("Estimated Output:     %.6f %s", pv.out_amount, out_sym);
-        ImGui::Text("1%% Price Bound:       min %.6f %s / max %.6f %s",
-                    pv.min_out_1pct, out_sym, pv.max_in_1pct, in_sym);
-    } else if (!amt.ok || amt.val <= 0.0) {
-        ImGui::TextDisabled("Enter a positive amount to preview an indicative quote.");
+    if (w->current<0 || w->current>=w->nswaps) {
+        parnote_empty("No prepared swap. A prepared swap's summary and confirm code show here.");
+        return;
+    }
+    ParnoteSwap *s        = &w->swaps[w->current];
+    b32          prepared = parnote_cstr(s->state) == "prepared";
+    ImGui::Text("Confirm code");
+    ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_Text, prepared ? g->pal->ok : g->pal->dim);
+    ImGui::Text("%.3s %.3s", s->code, s->code+3);
+    ImGui::PopStyleColor();
+    itemtip("Studio computed this code from walletd's summary itself and it agrees. Type it in "
+            "walletd's own confirmer (its window or terminal), never here.");
+    ImGui::SameLine();
+    if (prepared && s->deadline_us > g->sched.now) {
+        i64 left = (s->deadline_us - g->sched.now + 999999) / 1000000;
+        ImGui::Text("   expires in %lld s", (long long)left);
+        if (p->vis_swap) {
+            i64 next = s->deadline_us - (left-1)*1000000;  // the next whole second
+            schedat(&g->sched, next, DUE_APP);
+        }
     } else {
-        ImGui::TextDisabled(m->err[0] ? "No quote: the maker did not answer. Open Maker "
-                                        "to see why, or wait for the next poll."
-                                      : "Waiting for an indicative maker quote...");
+        ImGui::PushStyleColor(ImGuiCol_Text, parnote_cstr(s->state)=="confirmed" ? g->pal->ok
+                                                                                 : g->pal->amber);
+        ImGui::Text("   %s%s%s", s->state, s->reason[0] ? ": " : "", s->reason);
+        ImGui::PopStyleColor();
+    }
+    if (prepared) {
+        ImGui::TextWrapped("Approve in walletd's confirmer (%s) by typing the code. Studio "
+                           "cannot approve a spend.", w->confirmer[0] ? w->confirmer : "?");
+        if (ImGui::Button("Cancel##SwapCancel")) {
+            parnote_wd_cancel(w, g->os, a, parnote_cstr(s->intent_id));
+        }
+        itemtip("swap.cancel: drop this prepared, unconfirmed intent");
+    }
+    ImGui::Spacing();
+    parnote_summary(g, a, s);
+    ImGui::Spacing();
+    ImGui::TextDisabled("Progress");
+    for (i32 i = 0; i < s->nevents; i++) {
+        ParnoteSwapEvent *e = &s->events[i];
+        ImGui::BulletText("%s%s%s%s", e->escrow ? "escrow " : "", e->state,
+                          e->reason[0] ? ": " : "", e->reason);
+    }
+}
+
+// The Inspector: walletd's network, each intent's timeline and escrow,
+// and its OriginReceipt.
+static void drawparnote_inspector(Gui *g)
+{
+    parnote_ui_ensure(g);
+    ParnoteUi        *p = &g->parnote;
+    ParnoteWalletd   *w = &p->wd;
+    ParnoteTelemetry *t = &p->telem;
+    Arena             a = g->frame;
+
+    if (p->inspnet) {
+        ImGui::SetScrollHereY(0);
+        p->inspnet = 0;
+    }
+    ImGui::SeparatorText("Network");
+    if (ImGui::BeginTable("##InspNet", 2, ImGuiTableFlags_RowBg |
+                          ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("Field", ImGuiTableColumnFlags_WidthFixed, 160*g->scale);
+        ImGui::TableSetupColumn("Value");
+        Str conn = w->phase==PWD_READY ? Str("connected") :
+                   w->phase==PWD_OFF   ? Str("not connected") : Str("connecting");
+        parnote_row("walletd", w->phase==PWD_OFF && w->err[0]
+                    ? concat(&a, concat(&a, conn, ": "), parnote_cstr(w->err)) : conn);
+        if (w->phase != PWD_OFF) {
+            parnote_row("Version",   parnote_cstr(w->version));
+            parnote_row("Network",   parnote_cstr(w->network));
+            parnote_row("Wallet",    !w->lockknown ? Str("unknown") :
+                                     w->locked ? Str("locked") : Str("unlocked (desktop tool off)"));
+            parnote_row("Confirmer", parnote_cstr(w->confirmer));
+        }
+        i32 tor = w->phase==PWD_OFF ? PTOR_NONE : w->tor;
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::TextDisabled("Tor (arti)");
+        ImGui::TableNextColumn();
+        ImGui::PushStyleColor(ImGuiCol_Text, parnote_torcolor(g, tor));
+        ImGui::TextUnformatted((char const *)parnote_tornames[tor].data);
+        ImGui::PopStyleColor();
+        if (tor != PTOR_NONE) {
+            Buf b(&a, 128);
+            print(&b, parnote_cstr(w->torreason));
+            print(&b, ", seq ");
+            print(&b, w->torseq);
+            print(&b, ", ");
+            print(&b, parnote_cstr(w->tortransport));
+            print(&b, ", ");
+            print(&b, parnote_cstr(w->tormode));
+            parnote_row("Tor detail", finish(&b));
+        }
+        for (i32 k = 0; k < 2; k++) {
+            ParnoteNodeInfo *n = k ? &t->node_b : &t->node_a;
+            Buf b(&a, 160);
+            if (n->ok) {
+                print(&b, n->height);
+                print(&b, "  ");
+                print(&b, parnote_cstr(n->top_hash));
+            } else {
+                print(&b, n->err[0] ? parnote_cstr(n->err) : Str("not polled"));
+            }
+            parnote_row(k ? "Node B (Studio's poll)" : "Node A (Studio's poll)", finish(&b));
+        }
+        ImGui::EndTable();
+    }
+    ImGui::TextDisabled("walletd checks its own Node A and Node B over Tor at each prepare; "
+                        "their heights then are in each summary.");
+
+    ImGui::SeparatorText("Swaps");
+    if (!w->nswaps) {
+        parnote_empty("No intents yet: each prepared swap's timeline shows here.");
+        return;
+    }
+    i32 sel = p->inspsel>=0 && p->inspsel<w->nswaps ? p->inspsel : w->nswaps-1;
+    for (i32 i = w->nswaps-1; i >= 0; i--) {
+        ParnoteSwap *s = &w->swaps[i];
+        Str label = concat(&a, concat(&a, concat(&a, takehead(parnote_cstr(s->intent_id), 12),
+                           "  "), parnote_cstr(s->state)),
+                           concat(&a, "##insp", parnote_cstr(s->intent_id)));
+        if (ImGui::Selectable((char const *)label.data, i == sel)) {
+            p->inspsel = i;
+            sel        = i;
+        }
+    }
+    ParnoteSwap *s = &w->swaps[sel];
+    ImGui::Spacing();
+    ImGui::Text("Intent %s", s->intent_id);
+    if (ImGui::BeginTable("##InspTimeline", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
+                          ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("Kind");
+        ImGui::TableSetupColumn("State");
+        ImGui::TableSetupColumn("Reason");
+        ImGui::TableSetupColumn("At (walletd ms)");
+        ImGui::TableHeadersRow();
+        for (i32 i = 0; i < s->nevents; i++) {
+            ParnoteSwapEvent *e = &s->events[i];
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(e->escrow ? "escrow" : "intent");
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(e->state);
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(e->reason[0] ? e->reason : "-");
+            ImGui::TableNextColumn();
+            if (e->at_ms > 0) {
+                ImGui::Text("%lld", (long long)e->at_ms);
+            } else {
+                ImGui::TextUnformatted("-");
+            }
+        }
+        ImGui::EndTable();
+    }
+
+    // The escrow as swap.status last reported it: transitions (Open,
+    // Ready, Claimed, Refunded, Punished, Cancelled, Settled), Solana
+    // signatures, Zephyr transaction ids and the deadlines
+    ImGui::TextDisabled("Escrow");
+    JsonDoc ed = s->escrowlen ? jsonparse(&a, Str((u8 *)s->escrow, s->escrowlen)) : JsonDoc{};
+    if (!s->escrowlen || !ed.ok || ed.root->type!=JSON_OBJECT) {
+        JsonDoc sd = jsonparse(&a, Str((u8 *)s->jcs, s->jcslen));
+        Json   *j  = sd.root;
+        ImGui::TextWrapped("Not opened yet. Once walletd opens it, the escrow PDA, signatures, "
+                           "Zephyr transaction ids and t_ready_deadline, t_claim_deadline and "
+                           "T_2 show here. Quoted offsets: ready %.*s s, claim window %.*s s, "
+                           "T_2 %.*s s.",
+                           (int)parnote_jsonshow(jsonget(j, "t0_offset_s")).len,
+                           (char const *)parnote_jsonshow(jsonget(j, "t0_offset_s")).data,
+                           (int)parnote_jsonshow(jsonget(j, "claim_window_s")).len,
+                           (char const *)parnote_jsonshow(jsonget(j, "claim_window_s")).data,
+                           (int)parnote_jsonshow(jsonget(j, "t2_offset_s")).len,
+                           (char const *)parnote_jsonshow(jsonget(j, "t2_offset_s")).data);
+    } else if (ImGui::BeginTable("##InspEscrow", 2, ImGuiTableFlags_RowBg |
+                                 ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("Field", ImGuiTableColumnFlags_WidthFixed, 160*g->scale);
+        ImGui::TableSetupColumn("Value");
+        for (Json *e = ed.root->child; e; e = e->next) {
+            parnote_row((char const *)concat(&a, e->key, "\0").data, parnote_jsonshow(e));
+        }
+        ImGui::EndTable();
+    }
+
+    ImGui::SeparatorText("OriginReceipt");
+    b32 asked = w->receiptid != 0;
+    if (asked || w->phase!=PWD_READY) {
+        ImGui::BeginDisabled();
+    }
+    if (ImGui::Button("Fetch receipt")) {
+        parnote_wd_receipt(w, g->os, a, parnote_cstr(s->intent_id));
+    }
+    if (asked || w->phase!=PWD_READY) {
+        ImGui::EndDisabled();
+    }
+    itemtip("receipt.get: the OriginReceipt walletd signed with its device key for this swap");
+    b32 have = w->receiptlen && parnote_cstr(w->receiptfor) == parnote_cstr(s->intent_id);
+    ImGui::SameLine();
+    if (!have) {
+        ImGui::BeginDisabled();
+    }
+    if (ImGui::Button("Export Receipt JSON")) {
+        p->saveask++;
+        Str name  = concat(&a, concat(&a, "parnote-receipt-",
+                           takehead(parnote_cstr(s->intent_id), 12)), ".json");
+        Str title = "Export Receipt JSON";
+        if (!pathkeep(g, ASK_SAVE, title, concat(&a, "~/", name), TASK_PARNOTE_SAVED,
+                      p->saveask) &&
+                !os_guisave(g->os, a, title, name, g->tasks, TASK_PARNOTE_SAVED, p->saveask)) {
+            pathfallback(g);
+        }
+    }
+    if (!have) {
+        ImGui::EndDisabled();
+    }
+    itemtip("Save the signed envelope; verify it offline with parnote-walletd verify-receipt FILE");
+    if (w->receipterr[0]) {
+        ImGui::PushStyleColor(ImGuiCol_Text, g->pal->bad);
+        ImGui::TextWrapped("%s", w->receipterr);
+        ImGui::PopStyleColor();
+    }
+    if (p->savestatus[0]) {
+        ImGui::TextDisabled("%s", p->savestatus);
+    }
+    if (have) {
+        ImGui::BeginChild("##InspReceipt", ImVec2(0, 160*g->scale), ImGuiChildFlags_Borders);
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextUnformatted((char const *)w->receipt, (char const *)w->receipt + w->receiptlen);
+        ImGui::PopTextWrapPos();
+        ImGui::EndChild();
+        ImGui::TextDisabled("Device key %s", w->device_pubkey[0] ? w->device_pubkey : "unknown");
+    } else if (!w->receipterr[0]) {
+        ImGui::TextDisabled("No receipt fetched: walletd signs one once the swap's escrow runs.");
     }
 }

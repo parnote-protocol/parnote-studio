@@ -232,6 +232,7 @@ enum : i32 {
     CMD_GRANTS,      // a session's permissions: workspace, grants, denies
     CMD_GRANT,       // one of them given, changed or taken back (the pane)
     CMD_EFFORT,      // the session's effort from here on, or its model's own
+    CMD_WALLETLOCK,  // Parnote: walletd holds an open wallet session, or not
     CMD_COUNT,
 };
 
@@ -248,7 +249,7 @@ static Str cmdnames[] = {
     "uncut", "approve", "endpoint.auth", "endpoint.logout", "term.open",
     "term.input", "term.resize", "term.ack", "term.close", "fs.read", "fs.stat",
     "pause", "continue",
-    "skill.fetch", "grants", "grant", "effort",
+    "skill.fetch", "grants", "grant", "effort", "wallet.lock",
 };
 static_assert(countof(cmdnames) == CMD_COUNT);
 
@@ -444,6 +445,9 @@ static Str capnames[] = {
                        // records' commands, and config.get's
                        // roles[].commands
     "new.group",       // new {group}: a session that begins in a group
+    "wallet.lock",     // wallet.lock {active}: Parnote Studio's walletd holds
+                       // an open wallet session, which turns the desktop
+                       // tool off until it says otherwise
 };
 
 static Str evname(i32 ev)

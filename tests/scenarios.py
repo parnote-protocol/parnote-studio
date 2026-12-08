@@ -2103,7 +2103,7 @@ def instructions_gone_reopen(t):
     t.check(len(reqs) == 4 and told == [2], f"told once, in turn 2: {told} of {len(reqs)}")
 
 
-DASH = "—"
+DASH = "\u2014"
 
 
 def memdir(t, events):
@@ -6197,7 +6197,8 @@ def hello_caps(t):
                                                    "term.ack", "term.close",
                                                    "fs.read", "fs.stat",
                                                    "pause", "continue", "skill.fetch",
-                                                   "grants", "grant", "effort"]
+                                                   "grants", "grant", "effort",
+                                                   "wallet.lock"]
         t.check(cmds == want, f"cmds: {cmds}")
         caps = hello.get("caps", [])
         t.check(isinstance(caps, list) and all(isinstance(c, str) for c in caps) and
@@ -6209,7 +6210,8 @@ def hello_caps(t):
                  "mcp", "mcp.auth", "task.remote", "task.host", "memory", "shell",
                  "git", "answer.trust", "trash", "cut", "endpoint.auth",
                  "endpoint.copilot", "term", "ask.hold", "fs", "pause", "skill.fetch",
-                 "term.edit", "term.run", "grants", "effort", "new.group"} <= set(caps)
+                 "term.edit", "term.run", "grants", "effort", "new.group",
+                 "wallet.lock"} <= set(caps)
                 and "host" not in caps,
                 f"caps: {caps}")
         want = 0 if isinstance(t.host, XpHost) else 1  # ConPTY, from 10 1809

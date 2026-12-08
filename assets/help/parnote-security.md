@@ -13,8 +13,10 @@ endpoints, with no hidden server-side convenience.
 
 Parnote Studio is L4, a thin layer for human supervision. Its friendly
 labels, charts and one-click buttons live only here and never relax the
-rules below it. The [Telemetry](view:telemetry), [Maker](view:maker) and
-[Swap](view:swap) panes only read: they sign nothing and hold no key.
+rules below it. The [Telemetry](view:telemetry), [Maker](view:maker),
+[Swap](view:swap) and [Inspector](view:inspector) panes sign nothing and
+hold no key: Swap can ask `parnote-walletd` to prepare a spend, never
+approve one.
 
 ## The default-deny sandbox
 
@@ -29,9 +31,11 @@ modes and how to grant more.
 
 The desktop tool, which lets an agent see the screen and drive the mouse
 and keyboard, is off by default: `[desktop] offer` defaults to `none`.
-While a Parnote wallet is active (`PARNOTE_WALLET_ACTIVE=1`), it is
-locked off whatever the settings say, and a build may lock it off for
-good. A model can never watch a wallet confirmation or click through
+While a Parnote wallet is active, it is locked off whatever the
+settings say: while `parnote-walletd` reports an open, unlocked wallet
+session (Studio tells each engine with `wallet.lock`), and for good when
+the engine starts with `PARNOTE_WALLET_ACTIVE=1`. A build may lock it off
+entirely. A model can never watch a wallet confirmation or click through
 one.
 
 ## Tier-3 secret denies
@@ -43,17 +47,19 @@ grants them: wallet files
 (`keypair*.json`), and the `~/.config/parnote` and `~/.local/share/parnote`
 folders.
 
-## Milestone 2: walletd and Tor
+## walletd and Tor
 
-Signing arrives in Milestone 2, and it stays out of this process:
+Signing stays out of this process:
 
 - **`parnote-walletd`:** a separate Rust process holds the keys and signs.
-  Parnote Studio talks to it over a local socket checked by peer
-  credentials (`SO_PEERCRED` on Linux, `getpeereid` on macOS, a named
-  pipe with a strict DACL on Windows), and every spend needs an
-  out-of-band confirmation that the agent cannot answer.
+  Parnote Studio talks to it over a local socket both sides check by peer
+  credentials (`SO_PEERCRED` on Linux, `getpeereid` on macOS; the
+  Windows named pipe with its strict DACL comes with the Windows walletd).
+  The socket has no confirm method: every spend needs the out-of-band
+  confirmation in walletd's own confirmer, which the agent cannot answer,
+  and Studio checks each summary's digest and code before showing it.
 - **`arti` Tor:** network traffic for swaps goes over Tor, strictly fail
-  closed: if Tor is down, nothing is sent in the clear. A status pill
-  shows the state.
+  closed: if Tor is down, nothing is sent in the clear. The Tor pill
+  shows the state, from walletd's `net.state` alone.
 
-Until then, Parnote Studio has no signing path at all.
+Parnote Studio itself has no signing path at all.

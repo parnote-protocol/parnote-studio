@@ -1,6 +1,342 @@
 // Parnote Studio unit tests: JSON telemetry/quote parsing, swap preview,
-// pane/view table consistency, Tier-3 guard denies, env stripping, and
-// default-disabled desktop lock.
+// pane/view table consistency, Tier-3 guard denies, env stripping, the
+// default-disabled desktop lock, and the walletd client (parnote_ipc.cpp):
+// framing, JCS and the summary digest against walletd's own vectors, the
+// summary check, the runtime wallet lock (wallet.lock), and the socket
+// transport against a fake walletd on a real Unix socket.
+
+#if !defined(_WIN32)
+// A fake walletd: one connection on a real Unix socket, driven by a
+// script on a thread of its own. It never touches the client's mailbox;
+// the test thread pumps the client, or waits for its reader thread to be
+// done, before it takes records.
+enum : i32 {
+    FAKEWD_FLOW,     // hello, subscribe, status, prepares, then oversized
+    FAKEWD_BURST,    // frames back to back, the largest allowed, then EOF
+    FAKEWD_HOLD,     // says nothing until the client hangs up
+    FAKEWD_EMPTY,    // a zero-length frame
+};
+
+struct FakeWd {
+    Arena mem;        // the script's own, carved before its thread starts
+    i32  lfd;
+    i32  script;
+    char fail[256];   // the first thing the script found wrong
+    char seen[1024];  // the methods it read, space separated
+};
+
+static b32 fakewd_readall(i32 fd, u8 *p, iz n)
+{
+    while (n > 0) {
+        ssize_t r = read(fd, p, (size_t)n);
+        if (r <= 0) {
+            if (r<0 && errno==EINTR) {
+                continue;
+            }
+            return 0;
+        }
+        p += r;
+        n -= r;
+    }
+    return 1;
+}
+
+static b32 fakewd_writeall(i32 fd, u8 const *p, iz n)
+{
+    while (n > 0) {
+        ssize_t r = write(fd, p, (size_t)n);
+        if (r <= 0) {
+            if (r<0 && errno==EINTR) {
+                continue;
+            }
+            return 0;
+        }
+        p += r;
+        n -= r;
+    }
+    return 1;
+}
+
+static b32 fakewd_send(i32 fd, Str json)
+{
+    u8 h[4] = {(u8)(json.len>>24), (u8)(json.len>>16), (u8)(json.len>>8), (u8)json.len};
+    return fakewd_writeall(fd, h, 4) && fakewd_writeall(fd, json.data, json.len);
+}
+
+// The next request's text, in buf, or a null string at EOF.
+static Str fakewd_recv(i32 fd, u8 *buf, iz cap)
+{
+    u8 h[4];
+    if (!fakewd_readall(fd, h, 4)) {
+        return {};
+    }
+    iz n = (iz)((u32)h[0]<<24 | (u32)h[1]<<16 | (u32)h[2]<<8 | (u32)h[3]);
+    if (n<1 || n>cap || !fakewd_readall(fd, buf, n)) {
+        return {};
+    }
+    return {buf, n};
+}
+
+static void fakewd_fail(FakeWd *f, Str why)
+{
+    if (!f->fail[0]) {
+        parnote_copy_cstr(f->fail, sizeof(f->fail), why);
+    }
+}
+
+// Read a request, check its envelope and method, and note it.
+static Json *fakewd_expect(FakeWd *f, Arena *a, i32 fd, u8 *buf, iz cap, Str method)
+{
+    Str     req = fakewd_recv(fd, buf, cap);
+    JsonDoc d   = jsonparse(a, clone(a, req));
+    if (!req.len || !d.ok) {
+        fakewd_fail(f, concat(a, "no request, wanted ", method));
+        return (Json *)&jsonmissing;
+    }
+    Str got = jsonstr(jsonget(d.root, "method"));
+    iz  at  = (iz)__builtin_strlen(f->seen);
+    parnote_copy_cstr(f->seen+at, (iz)sizeof(f->seen)-at, concat(a, got, " "));
+    if (!(got == method) || jsonint(jsonget(d.root, "v"), 0)!=1 ||
+            jsonint(jsonget(d.root, "id"), 0)<1) {
+        fakewd_fail(f, concat(a, "bad envelope for ", method));
+    }
+    b32 wantidem = method=="swap.prepare" || method=="swap.cancel";
+    Str idem     = jsonstr(jsonget(d.root, "idem"));
+    if (wantidem != (idem.len != 0) || (idem.len && !parnote_ishex(idem, 32))) {
+        fakewd_fail(f, concat(a, "bad idem on ", method));
+    }
+    return d.root;
+}
+
+static Str fakewd_ok(Arena *a, Json *req, Str ok)
+{
+    Buf b(a, 256 + ok.len);
+    print(&b, "{\"v\":1,\"id\":");
+    print(&b, jsonint(jsonget(req, "id"), 0));
+    print(&b, ",\"ok\":");
+    print(&b, ok);
+    print(&b, "}");
+    return finish(&b);
+}
+
+// swap.prepare's ok for a request, digest and code honest, or the digest
+// flipped in its last digit (bad).
+static Str fakewd_prepared(Arena *a, Json *req, Str intent, b32 bad)
+{
+    Json *p = jsonget(req, "params");
+    Buf   b(a, 1024);
+    print(&b, "{\"intent_id\":\"");
+    print(&b, intent);
+    print(&b, "\",\"network\":\"devnet\",\"pair\":");
+    print(&b, jsonget(p, "pair")->raw);
+    print(&b, ",\"direction\":");
+    print(&b, jsonget(p, "direction")->raw);
+    print(&b, ",\"amount_in\":");
+    print(&b, jsonget(p, "amount_in")->raw);
+    print(&b, ",\"min_out\":");
+    print(&b, jsonget(p, "min_out")->raw);
+    print(&b, ",\"quoted_out\":\"49786400422025\",\"max_slippage_bps\":");
+    print(&b, jsonget(p, "max_slippage_bps")->raw);
+    print(&b, ",\"maker_id\":");
+    print(&b, jsonget(p, "maker_id")->raw);
+    print(&b, ",\"quote_id\":");
+    print(&b, jsonget(p, "quote_id")->raw);
+    print(&b, ",\"deployer_fee_bps\":50,\"deployer_fee_lamports\":\"5000000\","
+              "\"claim_stipend_lamports\":\"5000000\",\"taker_role\":\"alice\","
+              "\"taker_sol_debit_lamports\":\"1010000000\",\"taker_sol_credit_lamports\":\"0\","
+              "\"node_a\":{\"height\":1200,\"top_hash\":\"07\"},"
+              "\"created_at_ms\":1796350000000,\"expires_at_ms\":1796350120000}");
+    Str     summary = finish(&b);
+    JsonDoc d       = jsonparse(a, summary);
+    Str     jcs     = {};
+    parnote_jcs(a, d.root, &jcs);
+    Str  digest = parnote_summary_digest(a, jcs);
+    char code[7];
+    parnote_confirm_code(digest, code);
+    if (bad) {
+        digest = clone(a, digest);
+        digest.data[63] = digest.data[63]=='0' ? '1' : '0';
+    }
+    Buf o(a, 2048);
+    print(&o, "{\"intent_id\":\"");
+    print(&o, intent);
+    print(&o, "\",\"state\":\"prepared\",\"summary\":");
+    print(&o, summary);
+    print(&o, ",\"summary_digest\":\"");
+    print(&o, digest);
+    print(&o, "\",\"confirm_code\":\"");
+    print(&o, parnote_cstr(code));
+    print(&o, "\",\"expires_at_ms\":1796350120000,\"confirm_via\":\"hook\"}");
+    return fakewd_ok(a, req, finish(&o));
+}
+
+static void *fakewd_main(void *arg)
+{
+    FakeWd *f   = (FakeWd *)arg;
+    i32     fd  = accept(f->lfd, 0, 0);
+    Arena   a   = f->mem;
+    iz      cap = 1<<17;
+    u8     *buf = alloc<u8>(&a, cap);
+    if (fd < 0) {
+        fakewd_fail(f, "accept failed");
+        return 0;
+    }
+    switch (f->script) {
+    case FAKEWD_FLOW: {
+        Json *r = fakewd_expect(f, &a, fd, buf, cap, "hello");
+        if (!(jsonstr(jsonget(jsonget(r, "params"), "client")) == "parnote-studio")) {
+            fakewd_fail(f, "hello without client");
+        }
+        fakewd_send(fd, fakewd_ok(&a, r, "{\"walletd_version\":\"0.1.0\",\"proto\":1,"
+                    "\"network\":\"devnet\",\"locked\":false,\"confirmer\":\"hook\","
+                    "\"intent_ttl_ms\":120000,\"device_pubkey\":null}"));
+        r = fakewd_expect(f, &a, fd, buf, cap, "subscribe");
+        fakewd_send(fd, fakewd_ok(&a, r, "{\"subscribed\":true,\"events\":[\"swap.state\","
+                    "\"net.state\"],\"net\":{\"tor\":\"BOOTSTRAPPING\",\"seq\":0,"
+                    "\"since_ms\":1,\"reason\":\"starting\",\"transport\":\"arti\","
+                    "\"mode\":\"strict_fail_closed\"}}"));
+        fakewd_send(fd, "{\"v\":1,\"event\":\"net.state\",\"params\":{\"tor\":\"READY\","
+                    "\"seq\":1,\"since_ms\":2,\"reason\":\"bootstrapped\",\"transport\":\"arti\","
+                    "\"mode\":\"strict_fail_closed\"}}");
+        r = fakewd_expect(f, &a, fd, buf, cap, "status");
+        fakewd_send(fd, fakewd_ok(&a, r, "{\"locked\":false,\"network\":\"devnet\","
+                    "\"tor\":\"READY\",\"balances\":null,\"active_swaps\":[]}"));
+        // An honest prepare, then its confirmation pushed (twice, as a
+        // transition racing subscribe may come)
+        r = fakewd_expect(f, &a, fd, buf, cap, "swap.prepare");
+        Str good = "11111111111111111111111111111111";
+        fakewd_send(fd, fakewd_prepared(&a, r, good, 0));
+        Str push = "{\"v\":1,\"event\":\"swap.state\",\"params\":{\"intent_id\":"
+                   "\"11111111111111111111111111111111\",\"state\":\"confirmed\",\"reason\":"
+                   "\"\",\"summary_digest\":\"x\",\"at_ms\":1796350005000,\"seq\":1}}";
+        fakewd_send(fd, push);
+        fakewd_send(fd, push);
+        r = fakewd_expect(f, &a, fd, buf, cap, "swap.status");
+        fakewd_send(fd, fakewd_ok(&a, r, "{\"intent_id\":\"11111111111111111111111111111111\","
+                    "\"state\":\"confirmed\",\"reason\":null,\"escrow\":{\"state\":\"Open\","
+                    "\"pda\":\"Esc1\",\"t_ready_deadline\":1796353600}}"));
+        // A prepare whose digest lies: Studio must refuse and cancel it
+        r = fakewd_expect(f, &a, fd, buf, cap, "swap.prepare");
+        fakewd_send(fd, fakewd_prepared(&a, r, "22222222222222222222222222222222", 1));
+        r = fakewd_expect(f, &a, fd, buf, cap, "swap.cancel");
+        if (!(jsonstr(jsonget(jsonget(r, "params"), "intent_id")) ==
+                Str("22222222222222222222222222222222"))) {
+            fakewd_fail(f, "cancel for another intent");
+        }
+        fakewd_send(fd, fakewd_ok(&a, r, "{\"intent_id\":\"22222222222222222222222222222222\","
+                    "\"state\":\"cancelled\"}"));
+        // A frame over 64 KiB, which the header alone gives away
+        u8 big[4] = {0, 1, 0, 1};
+        fakewd_writeall(fd, big, 4);
+        u8 junk;
+        while (read(fd, &junk, 1) > 0) {}  // until Studio hangs up
+    } break;
+    case FAKEWD_BURST: {
+        // Three frames in one write, the last exactly 64 KiB, then EOF
+        Buf b(&a, 1<<17);
+        Str one = "{\"v\":1,\"event\":\"net.state\",\"params\":{\"tor\":\"READY\",\"seq\":1}}";
+        Str two = "{\"v\":1,\"event\":\"net.state\",\"params\":{\"tor\":\"BLOCKED\",\"seq\":2}}";
+        Str pre = "{\"v\":1,\"event\":\"pad\",\"params\":{\"x\":\"";
+        Str end = "\"}}";
+        Str parts[] = {one, two};
+        for (iz i = 0; i < 2; i++) {
+            u8 h[4] = {0, 0, (u8)(parts[i].len>>8), (u8)parts[i].len};
+            print(&b, Str(h, 4));
+            print(&b, parts[i]);
+        }
+        u8 h[4] = {0, 1, 0, 0};
+        print(&b, Str(h, 4));
+        print(&b, pre);
+        for (iz i = pre.len + end.len; i < PIPC_MAXFRAME; i++) {
+            putbyte(&b, 'a');
+        }
+        print(&b, end);
+        Str all = finish(&b);
+        fakewd_writeall(fd, all.data, all.len);
+    } break;
+    case FAKEWD_HOLD: {
+        u8 junk;
+        while (read(fd, &junk, 1) > 0) {}
+    } break;
+    case FAKEWD_EMPTY: {
+        u8 zero[4] = {};
+        fakewd_writeall(fd, zero, 4);
+        u8 junk;
+        while (read(fd, &junk, 1) > 0) {}
+    } break;
+    }
+    close(fd);
+    return 0;
+}
+
+struct FakeWdRun {
+    FakeWd    f;
+    pthread_t thr;
+    char      dir[64];
+    char      path[96];
+    b32       ok;
+};
+
+static void fakewd_start(FakeWdRun *r, Arena *perm, i32 script)
+{
+    *r = {};
+    r->f.mem = carve(perm, 4<<20);
+    parnote_copy_cstr(r->dir, sizeof(r->dir), "/tmp/parnote-ipc-test-XXXXXX");
+    if (!mkdtemp(r->dir)) {
+        return;
+    }
+    iz  n = (iz)__builtin_strlen(r->dir);
+    copybytes(r->path, r->dir, n);
+    copybytes(r->path+n, (void *)"/walletd.sock", 14);
+    struct sockaddr_un sa = {};
+    sa.sun_family = AF_UNIX;
+    copybytes(sa.sun_path, r->path, (iz)__builtin_strlen(r->path));
+    i32 lfd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (lfd<0 || bind(lfd, (struct sockaddr *)&sa, sizeof(sa)) || listen(lfd, 1)) {
+        return;
+    }
+    r->f.lfd    = lfd;
+    r->f.script = script;
+    r->ok       = !pthread_create(&r->thr, 0, fakewd_main, &r->f);
+}
+
+static void fakewd_stop(FakeWdRun *r)
+{
+    if (r->ok) {
+        pthread_join(r->thr, 0);
+    }
+    if (r->f.lfd > 0) {
+        close(r->f.lfd);
+    }
+    unlink(r->path);
+    rmdir(r->dir);
+}
+
+static void fakewd_nap()
+{
+    struct timespec ts = {0, 1000000};
+    nanosleep(&ts, 0);
+}
+
+// Pump the client until a record arrives or the connection ends, feeding
+// each to the protocol. The end's reason, or 0.
+static i32 fakewd_pump(ParnoteIpc *c, Mailbox *m, ParnoteWalletd *w, Os *os, Arena a)
+{
+    for (i32 i = 0; i < 50; i++) {
+        i32  end = parnote_ipc_pump(c, 100);
+        Mail got = mailtake(m);
+        for (Record r = mailnext(&got); r.ok; r = mailnext(&got)) {
+            parnote_wd_frame(w, os, a, r.data, 0);
+        }
+        if (end) {
+            return end;
+        } else if (got.len) {
+            return 0;
+        }
+    }
+    return -2;
+}
+#endif
 
 static void test_parnote(Test *t)
 {
@@ -140,6 +476,335 @@ static void test_parnote(Test *t)
         expect(t, "parnote.desktop.lock.usable", istr(a, deskusable(&e, *a)), "0");
     }
 
+    // 6. walletd framing: a u32 big-endian length, 1 to 65536 bytes, a
+    // bad header refused from its four bytes alone
+    {
+        Str  f   = parnote_frame_encode(a, "{\"v\":1}");
+        Str  got = {};
+        iz   used = 0;
+        expect(t, "parnote.frame.encode", istr(a, f.len==11 && f.data[0]==0 && f.data[3]==7), "1");
+        expect(t, "parnote.frame.need.header",
+               istr(a, parnote_frame_next(f.data, 3, &got, &used)), istr(a, PFRAME_NEED));
+        expect(t, "parnote.frame.need.body",
+               istr(a, parnote_frame_next(f.data, 10, &got, &used)), istr(a, PFRAME_NEED));
+        expect(t, "parnote.frame.ok",
+               istr(a, parnote_frame_next(f.data, f.len, &got, &used)), istr(a, PFRAME_OK));
+        expect(t, "parnote.frame.payload", got, "{\"v\":1}");
+        expect(t, "parnote.frame.used", istr(a, used), "11");
+        u8 empty[4] = {0, 0, 0, 0};
+        u8 big[4]   = {0, 1, 0, 1};
+        u8 max[4]   = {0, 1, 0, 0};
+        expect(t, "parnote.frame.empty",
+               istr(a, parnote_frame_next(empty, 4, &got, &used)), istr(a, PFRAME_EMPTY));
+        expect(t, "parnote.frame.oversized",
+               istr(a, parnote_frame_next(big, 4, &got, &used)), istr(a, PFRAME_OVERSIZED));
+        expect(t, "parnote.frame.max.waits",
+               istr(a, parnote_frame_next(max, 4, &got, &used)), istr(a, PFRAME_NEED));
+        Str huge = {alloc<u8>(a, PIPC_MAXFRAME+1), PIPC_MAXFRAME+1};
+        expect(t, "parnote.frame.encode.oversized",
+               istr(a, parnote_frame_encode(a, huge).len), "0");
+        expect(t, "parnote.frame.encode.max",
+               istr(a, parnote_frame_encode(a, takehead(huge, PIPC_MAXFRAME)).len),
+               istr(a, PIPC_MAXFRAME + 4));
+        expect(t, "parnote.frame.encode.empty", istr(a, parnote_frame_encode(a, {}).len), "0");
+    }
+
+    // 7. JCS and the summary digest, byte for byte with walletd: its
+    // pinned vector (intent.rs digest_vector), then a summary walletd's
+    // own Summary::digest and confirm_code were run on (nested objects,
+    // escapes, non-ASCII, negative numbers), and what has no form
+    {
+        JsonDoc d   = jsonparse(a, "{\"pair\":\"zephyr:ZPH\",\"amount_in\":\"1000000000\"}");
+        Str     jcs = {};
+        expect(t, "parnote.jcs.pinned.ok", istr(a, parnote_jcs(a, d.root, &jcs)), "1");
+        expect(t, "parnote.jcs.pinned", jcs, "{\"amount_in\":\"1000000000\",\"pair\":\"zephyr:ZPH\"}");
+        Str dg = parnote_summary_digest(a, jcs);
+        expect(t, "parnote.digest.pinned", dg,
+               "bde0ed5233fce370f4c0b9fcf1e9a1b287ff49d321113a0716239032c726b7d9");
+        char code[7] = {};
+        parnote_confirm_code(dg, code);
+        expect(t, "parnote.code.pinned", parnote_cstr(code), "879344");
+
+        d = jsonparse(a,
+            R"({"intent_id":"0123456789abcdef0123456789abcdef","pair":"zephyr:ZPH",)"
+            R"("direction":"sol_to_zph","amount_in":"1000000000","min_out":"49000000000000",)"
+            R"("quoted_out":"49786400422025","max_slippage_bps":100,)"
+            R"("maker_id":"4Ss5JMkXAD9Z7cktFEdrqeMuT6jGMF1pVozTyPHZ6zT4",)"
+            R"("quote_id":"a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0","node_a":{"top_hash":"07","height":1200},)"
+            R"("node_b":{"height":1201,"top_hash":"07"},"note":"tab\there \"q\" \\ \u0001 \u00e9",)"
+            R"("list":[1,-2,true,null],"created_at_ms":1796350000000,"expires_at_ms":1796350120000})");
+        parnote_jcs(a, d.root, &jcs);
+        expect(t, "parnote.jcs.walletd", jcs,
+               R"({"amount_in":"1000000000","created_at_ms":1796350000000,"direction":"sol_to_zph",)"
+               R"("expires_at_ms":1796350120000,"intent_id":"0123456789abcdef0123456789abcdef",)"
+               R"("list":[1,-2,true,null],"maker_id":"4Ss5JMkXAD9Z7cktFEdrqeMuT6jGMF1pVozTyPHZ6zT4",)"
+               R"("max_slippage_bps":100,"min_out":"49000000000000","node_a":{"height":1200,"top_hash":"07"},)"
+               R"("node_b":{"height":1201,"top_hash":"07"},"note":"tab\there \"q\" \\ \u0001 )"
+               "\xc3\xa9"
+               R"(","pair":"zephyr:ZPH","quote_id":"a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",)"
+               R"("quoted_out":"49786400422025"})");
+        dg = parnote_summary_digest(a, jcs);
+        expect(t, "parnote.digest.walletd", dg,
+               "84d2d2c660dcd617a8fdcd59482b4afeab2216b1a3b959738ea6ec2a18a9ddb5");
+        parnote_confirm_code(dg, code);
+        expect(t, "parnote.code.walletd", parnote_cstr(code), "168343");
+
+        Str zero = "0000000000000000000000000000000000000000000000000000000000000000";
+        parnote_confirm_code(zero, code);
+        expect(t, "parnote.code.zero", parnote_cstr(code), "000000");
+        Str seven = "000000000012d687000000000000000000000000000000000000000000000000";
+        parnote_confirm_code(seven, code);
+        expect(t, "parnote.code.mod", parnote_cstr(code), "234567");
+        expect(t, "parnote.code.upper",
+               istr(a, parnote_confirm_code("ABCDEF0000000000000000000000000000000000000000000000000000000000", code)), "0");
+
+        Str nope[] = {"{\"a\":1.5}", "{\"a\":1e3}", "{\"a\":-0}", "{\"a\":1,\"a\":2}",
+                      "{\"\\u00e9\":1}", "{\"a\":{\"b\":1,\"b\":1}}"};
+        for (iz i = 0; i < countof(nope); i++) {
+            JsonDoc nd = jsonparse(a, nope[i]);
+            expect(t, concat(a, "parnote.jcs.refuses.", nope[i]),
+                   istr(a, nd.ok && parnote_jcs(a, nd.root, &jcs)), "0");
+        }
+    }
+
+    // 8. Amounts as the wire has them, exactly, never through a float
+    {
+        char out[24];
+        struct { char const *in; i32 dec; char const *want; } cases[] = {
+            {"1",           9,  "1000000000"},
+            {"1.5",         9,  "1500000000"},
+            {" 0.000000001", 9, "1"},
+            {"2.5",         12, "2500000000000"},
+            {".5",          9,  "500000000"},
+            {"0.0000000001", 9, ""},
+            {"0",           9,  ""},
+            {"-1",          9,  ""},
+            {"1e9",         9,  ""},
+            {"1.2.3",       9,  ""},
+            {"99999999999", 9,  ""},
+        };
+        for (iz i = 0; i < countof(cases); i++) {
+            b32 ok = parnote_amount_atomic(parnote_cstr(cases[i].in), cases[i].dec, out, sizeof(out));
+            expect(t, concat(a, "parnote.amount.", parnote_cstr(cases[i].in)),
+                   ok ? parnote_cstr(out) : Str(""), parnote_cstr(cases[i].want));
+        }
+        expect(t, "parnote.minout", istr(a, parnote_min_out(1000000.0, 100)), "990000");
+        expect(t, "parnote.minout.none", istr(a, parnote_min_out(0.0, 100)), "0");
+        expect(t, "parnote.base58", istr(a, parnote_isbase58("4Ss5JMkXAD9Z7cktFEdrqeMuT6jGMF1pVozTyPHZ6zT4")), "1");
+        expect(t, "parnote.base58.bad", istr(a, parnote_isbase58("0Ss5JMkXAD9Z7cktFEdrqeMuT6jGMF1pVozTyPHZ6zT4")), "0");
+    }
+
+    // 9. The runtime wallet lock (WP5): wallet.lock turns the engine's
+    // desktop tool off while walletd's session is open, and back on once
+    // it is locked or gone, but never past PARNOTE_WALLET_ACTIVE=1
+    {
+        Arena  ea = t->perm;
+        CfgEnv v  = newcfgenv(&ea);
+        os_write(v.os, ea, "/r/h.ini", "[desktop]\noffer = all\n");
+        addenv(v.os, &ea, "PROSPERO_TEST_DESKTOP=1");
+        Engine *e = alloc<Engine>(&ea);
+        e->os  = v.os;
+        e->cfg = newconfig(v.os, &ea, v.scratch, "/r/h.ini", 0);
+        e->ini = e->cfg->ini;
+        e->out = newmailbox(&ea, 1<<16, 0, 0);
+        expect(t, "parnote.walletlock.before", deskoffer(e), "all");
+        expect(t, "parnote.walletlock.before.usable", istr(&ea, deskusable(e, v.scratch)), "1");
+        command(e, v.scratch, "{\"cmd\":\"wallet.lock\",\"id\":1,\"active\":true}");
+        expect(t, "parnote.walletlock.on", istr(&ea, e->parnote_wallet_active), "1");
+        expect(t, "parnote.walletlock.on.offer", deskoffer(e), "none");
+        expect(t, "parnote.walletlock.on.usable", istr(&ea, deskusable(e, v.scratch)), "0");
+        command(e, v.scratch, "{\"cmd\":\"wallet.lock\",\"id\":2,\"active\":false}");
+        expect(t, "parnote.walletlock.off", istr(&ea, e->parnote_wallet_active), "0");
+        expect(t, "parnote.walletlock.off.offer", deskoffer(e), "all");
+        expect(t, "parnote.walletlock.off.usable", istr(&ea, deskusable(e, v.scratch)), "1");
+        command(e, v.scratch, "{\"cmd\":\"wallet.lock\",\"id\":3,\"active\":1}");
+        expect(t, "parnote.walletlock.typed", istr(&ea, e->parnote_wallet_active), "0");
+        Mail m = mailtake(e->out);
+        Str  replies = {};
+        for (Record r = mailnext(&m); r.ok; r = mailnext(&m)) {
+            replies = concat(&ea, replies, r.data);
+        }
+        expect(t, "parnote.walletlock.replies.ok", istr(&ea, find(replies, "\"ok\":1") >= 0), "1");
+        expect(t, "parnote.walletlock.replies.err",
+               istr(&ea, find(replies, "wallet.lock needs active") >= 0), "1");
+        e->parnote_wallet_env = 1;
+        parnote_walletlock(e, 0);
+        expect(t, "parnote.walletlock.env.sticky", istr(&ea, e->parnote_wallet_active), "1");
+        e->parnote_wallet_env = 0;
+        parnote_walletlock(e, 0);
+
+        // What Studio tells the engine follows walletd's session: open
+        // while connected and not known to be locked, closed when walletd
+        // says it is locked, and when the connection ends
+        ParnoteWalletd w = {};
+        w.torseq  = -1;
+        w.current = -1;
+        expect(t, "parnote.session.off", istr(&ea, parnote_wd_session(&w)), "0");
+        w.phase = PWD_HELLO;
+        expect(t, "parnote.session.unknown", istr(&ea, parnote_wd_session(&w)), "1");
+        w.lockknown = 1;
+        w.locked    = 1;
+        expect(t, "parnote.session.locked", istr(&ea, parnote_wd_session(&w)), "0");
+        w.locked = 0;
+        parnote_walletlock(e, parnote_wd_session(&w));
+        expect(t, "parnote.session.desktop.blocked", istr(&ea, deskusable(e, v.scratch)), "0");
+        parnote_wd_end(&w, Str("\x01"));
+        expect(t, "parnote.session.ended", istr(&ea, parnote_wd_session(&w)), "0");
+        expect(t, "parnote.session.ended.why", parnote_cstr(w.err), "walletd closed the connection");
+        parnote_walletlock(e, parnote_wd_session(&w));
+        expect(t, "parnote.session.desktop.restored", istr(&ea, deskusable(e, v.scratch)), "1");
+    }
+
+    #if !defined(_WIN32)
+    // 10. The socket transport against a fake walletd on a real socket
+    {
+        Arena    sa = t->perm;
+        Os      *os = newos(&sa, 1<<16);
+        Mailbox *mb = newmailbox(&sa, 1<<18, 0, 0);
+        char     err[160];
+
+        // Nobody listening: refused at once, and why
+        err[0] = 0;
+        ParnoteIpc *none = parnote_ipc_open("/tmp/parnote-ipc-test-none/walletd.sock", mb,
+                                            PIPC_REC_FRAME, 1, 0, 0, err, sizeof(err));
+        expect(t, "parnote.ipc.none", istr(&sa, none != 0), "0");
+        expect(t, "parnote.ipc.none.why", parnote_cstr(err), "walletd is not running");
+
+        // The whole flow, the client pumped on this thread: hello,
+        // subscribe (Tor from the snapshot, then its push), status, a
+        // prepare checked and shown, its confirmation pushed twice and
+        // recorded once, its escrow from swap.status, a lying prepare
+        // refused and cancelled, then an oversized frame ending it all
+        FakeWdRun run;
+        fakewd_start(&run, &sa, FAKEWD_FLOW);
+        ParnoteWalletd w = {};
+        w.torseq     = -1;
+        w.current    = -1;
+        w.ipc = parnote_ipc_open(parnote_cstr(run.path), mb, PIPC_REC_FRAME, 1, 0, 0,
+                                 err, sizeof(err));
+        expect(t, "parnote.ipc.open", istr(&sa, run.ok && w.ipc != 0), "1");
+        if (w.ipc) {
+            Arena fa = carve(&sa, 1<<20);
+            parnote_wd_connected(&w, os, fa);
+            expect(t, "parnote.ipc.session.connecting", istr(&sa, parnote_wd_session(&w)), "1");
+            fakewd_pump(w.ipc, mb, &w, os, fa);  // hello's ok
+            expect(t, "parnote.ipc.hello", parnote_cstr(w.network), "devnet");
+            expect(t, "parnote.ipc.hello.unlocked",
+                   istr(&sa, w.lockknown && !w.locked && parnote_wd_session(&w)), "1");
+            for (i32 i = 0; i < 4 && (w.phase!=PWD_READY || w.tor!=PTOR_READY); i++) {
+                fakewd_pump(w.ipc, mb, &w, os, fa);
+            }
+            expect(t, "parnote.ipc.ready", istr(&sa, w.phase), istr(&sa, PWD_READY));
+            expect(t, "parnote.ipc.tor", parnote_tornames[w.tor], "READY");
+            expect(t, "parnote.ipc.torseq", istr(&sa, w.torseq), "1");
+            fakewd_pump(w.ipc, mb, &w, os, fa);  // status
+
+            ParnotePrepareReq req = {};
+            parnote_copy_cstr(req.pair, sizeof(req.pair), "zephyr:ZPH");
+            parnote_copy_cstr(req.direction, sizeof(req.direction), "sol_to_zph");
+            parnote_copy_cstr(req.amount_in, sizeof(req.amount_in), "1000000000");
+            parnote_copy_cstr(req.min_out, sizeof(req.min_out), "49000000000000");
+            parnote_copy_cstr(req.maker_id, sizeof(req.maker_id),
+                              "4Ss5JMkXAD9Z7cktFEdrqeMuT6jGMF1pVozTyPHZ6zT4");
+            parnote_copy_cstr(req.quote_id, sizeof(req.quote_id), "a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0");
+            req.max_slippage_bps = 100;
+            expect(t, "parnote.ipc.prepwhy", parnote_wd_prepwhy(&w, &req), "");
+            expect(t, "parnote.ipc.prepare.sent", istr(&sa, parnote_wd_prepare(&w, os, fa, &req)), "1");
+            fakewd_pump(w.ipc, mb, &w, os, fa);
+            expect(t, "parnote.ipc.prepare.shown", istr(&sa, w.current), "0");
+            expect(t, "parnote.ipc.prepare.err", parnote_cstr(w.preperr), "");
+            ParnoteSwap *s = w.nswaps ? &w.swaps[0] : 0;
+            expect(t, "parnote.ipc.prepare.code", istr(&sa, s && __builtin_strlen(s->code)==6), "1");
+            for (i32 i = 0; i < 4 && s && !s->escrowlen; i++) {
+                fakewd_pump(w.ipc, mb, &w, os, fa);
+            }
+            expect(t, "parnote.ipc.pushed.state", s ? parnote_cstr(s->state) : Str{}, "confirmed");
+            i32 confirmed = 0;
+            for (i32 i = 0; s && i < s->nevents; i++) {
+                confirmed += parnote_cstr(s->events[i].state) == "confirmed";
+            }
+            expect(t, "parnote.ipc.pushed.once", istr(&sa, confirmed), "1");
+            expect(t, "parnote.ipc.escrow",
+                   istr(&sa, s && s->nevents && parnote_cstr(s->events[s->nevents-1].state)=="Open"), "1");
+
+            parnote_wd_prepare(&w, os, fa, &req);
+            fakewd_pump(w.ipc, mb, &w, os, fa);
+            expect(t, "parnote.ipc.lie.refused", parnote_cstr(w.prepcode), "STUDIO_REFUSED");
+            expect(t, "parnote.ipc.lie.why", parnote_cstr(w.preperr),
+                   "Refused, not shown: Studio's summary digest disagrees with walletd's");
+            expect(t, "parnote.ipc.lie.notshown", istr(&sa, w.nswaps), "1");
+            i32 end = 0;
+            for (i32 i = 0; i < 4 && !end; i++) {
+                end = fakewd_pump(w.ipc, mb, &w, os, fa);
+            }
+            expect(t, "parnote.ipc.oversized", istr(&sa, end), istr(&sa, PIPC_END_OVERSIZED));
+            parnote_wd_end(&w, Str((u8 *)&end, 1));
+            expect(t, "parnote.ipc.ended.pill", parnote_tornames[w.tor], "NO WALLETD");
+            expect(t, "parnote.ipc.ended.session", istr(&sa, parnote_wd_session(&w)), "0");
+        }
+        fakewd_stop(&run);
+        expect(t, "parnote.ipc.fake.fail", parnote_cstr(run.f.fail), "");
+        expect(t, "parnote.ipc.fake.seen", parnote_cstr(run.f.seen),
+               "hello subscribe status swap.prepare swap.status swap.prepare swap.cancel ");
+
+        // The reader thread: three frames in one burst, the last the
+        // largest allowed, then walletd's EOF, all through the mailbox
+        // once the thread is done
+        fakewd_start(&run, &sa, FAKEWD_BURST);
+        i32 done = 0;
+        ParnoteIpc *c = parnote_ipc_open(parnote_cstr(run.path), mb, 10, 7, 1, &done,
+                                         err, sizeof(err));
+        expect(t, "parnote.ipc.thread.open", istr(&sa, c != 0), "1");
+        for (i32 i = 0; i < 5000 && !__atomic_load_n(&done, __ATOMIC_ACQUIRE); i++) {
+            fakewd_nap();
+        }
+        expect(t, "parnote.ipc.thread.done", istr(&sa, __atomic_load_n(&done, __ATOMIC_ACQUIRE)), "1");
+        Mail m = mailtake(mb);
+        Buf  seen(&sa, 128);
+        for (Record r = mailnext(&m); r.ok; r = mailnext(&m)) {
+            print(&seen, (i64)r.type);
+            print(&seen, ":");
+            print(&seen, (i64)r.id);
+            print(&seen, ":");
+            print(&seen, r.type==10 ? (i64)r.data.len : (i64)r.data[0]);
+            print(&seen, " ");
+        }
+        expect(t, "parnote.ipc.thread.records", finish(&seen),
+               "10:7:60 10:7:62 10:7:65536 11:7:1 ");
+        parnote_ipc_close(c);
+        fakewd_stop(&run);
+
+        // Closing wakes a reader blocked on a silent walletd, which then
+        // posts nothing and exits
+        fakewd_start(&run, &sa, FAKEWD_HOLD);
+        done = 0;
+        c = parnote_ipc_open(parnote_cstr(run.path), mb, 10, 8, 1, &done, err, sizeof(err));
+        for (i32 i = 0; i < 20; i++) {
+            fakewd_nap();
+        }
+        expect(t, "parnote.ipc.hold.idle", istr(&sa, __atomic_load_n(&done, __ATOMIC_ACQUIRE)), "0");
+        parnote_ipc_close(c);
+        for (i32 i = 0; i < 5000 && !__atomic_load_n(&done, __ATOMIC_ACQUIRE); i++) {
+            fakewd_nap();
+        }
+        expect(t, "parnote.ipc.hold.closed", istr(&sa, __atomic_load_n(&done, __ATOMIC_ACQUIRE)), "1");
+        m = mailtake(mb);
+        expect(t, "parnote.ipc.hold.quiet", istr(&sa, m.len), "0");
+        fakewd_stop(&run);
+
+        // A zero-length frame ends the connection
+        fakewd_start(&run, &sa, FAKEWD_EMPTY);
+        c = parnote_ipc_open(parnote_cstr(run.path), mb, 10, 9, 0, 0, err, sizeof(err));
+        i32 r = 0;
+        for (i32 i = 0; i < 50 && !r; i++) {
+            r = c ? parnote_ipc_pump(c, 100) : -1;
+        }
+        expect(t, "parnote.ipc.empty", istr(&sa, r), istr(&sa, PIPC_END_EMPTY));
+        parnote_ipc_close(c);
+        fakewd_stop(&run);
+    }
+    #endif
+
     #if PROSPERO_GUI
     // 5. Pane / view table consistency and presets
     {
@@ -155,6 +820,26 @@ static void test_parnote(Test *t)
         expect(t, "parnote.pane.swap",
                concat(a, panestr(PANE_SWAP), concat(a, "/", viewnames[PANE_SWAP])),
                "Swap/swap");
+        expect(t, "parnote.pane.inspector",
+               concat(a, panestr(PANE_INSPECTOR), concat(a, "/", viewnames[PANE_INSPECTOR])),
+               "Inspector/inspector");
+        expect(t, "parnote.pane.inspector.hidden", istr(a, panehidden(PANE_INSPECTOR)), "1");
+        DockLayout taker = dockpreset(PRESET_TAKER);
+        expect(t, "parnote.preset.taker.layout", dockstr(a, &taker),
+               "Shown=Telemetry,Swap,Inspector\n"
+               "Split=X,0.62\n"
+               "Center=*Swap,Maker,Transcript,Prompt,Sessions,Todo,Plan,Changes,Jobs,Log,"
+               "Terminal,Files,Hosts,Permissions,Settings,Help\n"
+               "Split=Y,0.5\n"
+               "Tabs=Telemetry\n"
+               "Tabs=Inspector\n");
+        DockLayout maker = dockpreset(PRESET_MAKER);
+        expect(t, "parnote.preset.maker.tabs",
+               istr(a, find(dockstr(a, &maker), "Split=X,0.65\n") >= 0 &&
+                       find(dockstr(a, &maker), "Tabs=*Telemetry,Inspector\n") >= 0), "1");
+        DockLayout contrib = dockpreset(PRESET_CONTRIBUTOR);
+        expect(t, "parnote.preset.contributor.tabs",
+               istr(a, find(dockstr(a, &contrib), "Tabs=*Jobs,Log,Telemetry,Inspector,Help,Hosts\n") >= 0), "1");
         expect(t, "parnote.preset.taker", presetnames[PRESET_TAKER], "Taker");
         expect(t, "parnote.preset.maker", presetnames[PRESET_MAKER], "Maker");
         expect(t, "parnote.preset.contributor", presetnames[PRESET_CONTRIBUTOR], "Contributor");

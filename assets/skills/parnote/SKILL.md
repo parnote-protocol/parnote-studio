@@ -25,5 +25,6 @@ Configurable in `[parnote]` of `parnote-studio.ini`:
 
 - `[Telemetry](view:telemetry)` opens the read-only Dual-Node Telemetry pane (`PANE_TELEMETRY`).
 - `[Maker](view:maker)` opens the read-only Maker Book and Spreads pane (`PANE_MAKER`).
-- `[Swap](view:swap)` opens the read-only Swap Quote Preview cockpit (`PANE_SWAP`).
+- `[Swap](view:swap)` opens the Swap pane (`PANE_SWAP`): the user prepares a swap through `parnote-walletd`, and only walletd's own out-of-band confirmer can approve it. The agent never reaches walletd.
+- `[Inspector](view:inspector)` opens the Inspector (`PANE_INSPECTOR`): walletd's Tor state, each intent's timeline and escrow, and the `OriginReceipt` export.
 - Layout presets: `Ctrl+1` (Taker), `Ctrl+2` (Maker), `Ctrl+3` (Contributor).

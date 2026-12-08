@@ -73,6 +73,7 @@ enum : i32 {
     PANE_TELEMETRY,
     PANE_MAKER,
     PANE_SWAP,
+    PANE_INSPECTOR,
     PANE_COUNT,
 };
 static_assert(PANE_COUNT <= 32);  // as bits of a u32
@@ -80,7 +81,7 @@ static_assert(PANE_COUNT <= 32);  // as bits of a u32
 static char const *panenames[] = {
     "Sessions", "Transcript", "Prompt", "Todo", "Plan", "Changes", "Jobs", "Log",
     "Terminal", "Files", "Hosts", "Permissions", "Settings", "Help", "Metrics",
-    "Telemetry", "Maker", "Swap",
+    "Telemetry", "Maker", "Swap", "Inspector",
 };
 static_assert(countof(panenames) == PANE_COUNT);
 
@@ -93,7 +94,7 @@ static b32 panehidden(i32 pane)
 {
     return pane==PANE_METRICS || pane==PANE_CHANGES || pane==PANE_FILES ||
            pane==PANE_PERMISSIONS || pane==PANE_TELEMETRY ||
-           pane==PANE_MAKER || pane==PANE_SWAP;
+           pane==PANE_MAKER || pane==PANE_SWAP || pane==PANE_INSPECTOR;
 }
 
 #ifndef PROSPERO_DEVTOOLS
@@ -153,9 +154,9 @@ static_assert(countof(presetnames) == PRESET_COUNT);
 
 // What each preset is, for the View menu
 static Str presettips[] = {
-    "Swap quote preview beside dual-node Telemetry",
-    "Maker book, spreads and oracle charts beside Telemetry",
-    "Full coding workspace with Telemetry in the right column",
+    "Swap beside dual-node Telemetry over the Inspector",
+    "Maker book, spreads and oracle charts beside Telemetry and the Inspector",
+    "Full coding workspace with Telemetry and the Inspector in the right column",
     "Sessions and Todo on the left, Jobs, Log and Plan on the right",
     "Standard without its right column: Jobs beside Todo, Plan beside Transcript",
     "One session alone: Transcript, Todo and Plan over Prompt",
@@ -516,21 +517,26 @@ static DockLayout dockpreset(i32 preset)
     l.name = presetnames[preset];
     switch (preset) {
     case PRESET_TAKER:
-        dockline(&l, "Shown", "Swap,Telemetry");
+        // Swap left, Telemetry over the Inspector on the right
+        dockline(&l, "Shown", "Swap,Telemetry,Inspector");
         docksplit(&l, DOCK_X, 0.62);
         dockline(&l, "Center", "*Swap,Maker,Transcript,Prompt,Sessions,Todo,Plan,Changes,"
                                "Jobs,Log,Terminal,Files,Hosts,Permissions,Settings,Help");
+        docksplit(&l, DOCK_Y, 0.5);
         dockline(&l, "Tabs", "Telemetry");
+        dockline(&l, "Tabs", "Inspector");
         break;
     case PRESET_MAKER:
-        dockline(&l, "Shown", "Maker,Telemetry");
+        // Maker left, Telemetry and the Inspector as tabs on the right
+        dockline(&l, "Shown", "Maker,Telemetry,Inspector");
         docksplit(&l, DOCK_X, 0.65);
         dockline(&l, "Center", "*Maker,Swap,Transcript,Prompt,Sessions,Todo,Plan,Changes,"
                                "Jobs,Log,Terminal,Files,Hosts,Permissions,Settings,Help");
-        dockline(&l, "Tabs", "Telemetry");
+        dockline(&l, "Tabs", "*Telemetry,Inspector");
         break;
     case PRESET_CONTRIBUTOR:
-        dockline(&l, "Shown", "Sessions,Transcript,Prompt,Todo,Plan,Jobs,Log,Terminal,Telemetry");
+        dockline(&l, "Shown", "Sessions,Transcript,Prompt,Todo,Plan,Jobs,Log,Terminal,Telemetry,"
+                              "Inspector");
         docksplit(&l, DOCK_X, 1 - LAYOUT_RIGHT);
         docksplit(&l, DOCK_X, LAYOUT_LEFT);
         l.parts[l.nparts-1].most = LAYOUT_LEFTMAX;
@@ -541,7 +547,7 @@ static DockLayout dockpreset(i32 preset)
         dockline(&l, "Center", "*Transcript,Settings");
         dockline(&l, "Tabs", "Prompt");
         docksplit(&l, DOCK_Y, 1 - LAYOUT_PLAN);
-        dockline(&l, "Tabs", "*Jobs,Log,Telemetry,Help,Hosts");
+        dockline(&l, "Tabs", "*Jobs,Log,Telemetry,Inspector,Help,Hosts");
         dockline(&l, "Tabs", "*Plan,Terminal,Changes,Files,Permissions,Maker,Swap");
         l.keep = extras | 1u<<PANE_FILES;
         break;
@@ -558,7 +564,8 @@ static DockLayout dockpreset(i32 preset)
         dockline(&l, "Tabs", "Prompt");
         docksplit(&l, DOCK_Y, 1 - LAYOUT_PLAN);
         dockline(&l, "Tabs", "*Jobs,Log,Help,Hosts");
-        dockline(&l, "Tabs", "*Plan,Terminal,Changes,Files,Permissions,Telemetry,Maker,Swap");
+        dockline(&l, "Tabs", "*Plan,Terminal,Changes,Files,Permissions,Telemetry,Maker,Swap,"
+                             "Inspector");
         l.keep = extras | 1u<<PANE_FILES;
         break;
     case PRESET_COMPACT:
@@ -570,7 +577,7 @@ static DockLayout dockpreset(i32 preset)
         dockline(&l, "Tabs", "*Todo,Jobs,Log");
         docksplit(&l, DOCK_Y, 1 - LAYOUT_PROMPT);
         dockline(&l, "Center", "*Transcript,Plan,Changes,Files,Permissions,Help,"
-                               "Settings,Hosts,Telemetry,Maker,Swap");
+                               "Settings,Hosts,Telemetry,Maker,Swap,Inspector");
         dockline(&l, "Tabs", "*Prompt,Terminal");
         l.keep = extras | 1u<<PANE_FILES;
         break;
@@ -578,7 +585,8 @@ static DockLayout dockpreset(i32 preset)
         dockline(&l, "Shown", "Transcript,Prompt,Todo,Plan");
         docksplit(&l, DOCK_Y, 1 - LAYOUT_PROMPT);
         dockline(&l, "Center", "*Transcript,Todo,Plan,Changes,Files,Permissions,"
-                               "Sessions,Jobs,Log,Help,Settings,Hosts,Telemetry,Maker,Swap");
+                               "Sessions,Jobs,Log,Help,Settings,Hosts,Telemetry,Maker,Swap,"
+                               "Inspector");
         dockline(&l, "Tabs", "Prompt");
         dockline(&l, "TabBar", "Hidden");
         break;

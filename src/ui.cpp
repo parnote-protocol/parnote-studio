@@ -20213,6 +20213,7 @@ static u64 panesig(View *v, i32 pane)
     case PANE_TELEMETRY:
     case PANE_MAKER:
     case PANE_SWAP:
+    case PANE_INSPECTOR:
         break;
     }
     return hashfinal(&h) | 1;
@@ -20770,6 +20771,18 @@ static void dockwindows(Gui *g)
         g->parnote.vis_swap = beginpane(g, PANE_SWAP);
         if (g->parnote.vis_swap) {
             drawparnote_swap(g);
+        }
+        ImGui::End();
+    }
+    g->parnote.vis_inspector = 0;
+    if (show[PANE_INSPECTOR]) {
+        near = saveddock("Log");
+        if (near) {
+            ImGui::SetNextWindowDockID(near, ImGuiCond_FirstUseEver);
+        }
+        g->parnote.vis_inspector = beginpane(g, PANE_INSPECTOR);
+        if (g->parnote.vis_inspector) {
+            drawparnote_inspector(g);
         }
         ImGui::End();
     }

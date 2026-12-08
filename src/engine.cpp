@@ -1268,7 +1268,10 @@ struct Engine {
     EHttp      *freehttp; // handles to reuse (ehttp)
     struct BlForget *blf;    // forgets sent (blforgetsid)
     struct BlForget *freeblf;
-    b32         parnote_wallet_active;  // runtime lock disabling TOOL_DESKTOP
+    b32         parnote_wallet_active;  // runtime lock disabling TOOL_DESKTOP:
+                                        //   env or session, recomputed
+    b32         parnote_wallet_env;     // PARNOTE_WALLET_ACTIVE=1, for good
+    b32         parnote_wallet_session; // wallet.lock: walletd's session open
     Relay      *relay;    // offers, relayed calls, and those served (relay.cpp)
     SkillFetch *skillfetches;  // relayed skills being fetched
     Terms      *terms;    // terminals' shells (ptyhost.cpp)
@@ -9494,6 +9497,18 @@ static b32 parnote_desktop_locked(Engine *e)
     return PARNOTE_DISABLE_DESKTOP || (e && e->parnote_wallet_active);
 }
 
+// wallet.lock {active}: Parnote Studio says whether its walletd holds an
+// open wallet session (WP5). The lock is the environment's or the
+// session's: a session ending never lifts PARNOTE_WALLET_ACTIVE=1. While
+// it holds, a desktop call is refused (deskcall), so is one whose ask is
+// answered meanwhile (deskrun), and the next request leaves the tool out
+// (deskoffer).
+static void parnote_walletlock(Engine *e, b32 session)
+{
+    e->parnote_wallet_session = session != 0;
+    e->parnote_wallet_active  = e->parnote_wallet_env || e->parnote_wallet_session;
+}
+
 static Str deskoffer(Engine *e)
 {
     if (parnote_desktop_locked(e)) {
@@ -10395,6 +10410,15 @@ static Str deskcheck(Session *s, Arena *a, DeskArgs *d)
 // reply.
 static b32 deskrun(Session *s, Arena scratch, DeskArgs *d)
 {
+    if (parnote_desktop_locked(s->e)) {
+        // An ask answered after walletd's session opened (wallet.lock):
+        // refused here, where every desktop action starts, as deskcall
+        // refuses a call made while it holds
+        toolend(s, scratch, "denied",
+                "Desktop tool is disabled while a Parnote wallet or maker session is active.",
+                0, 0, {}, 0);
+        return 1;
+    }
     Engine    *e    = s->e;
     DeskRun   *k    = &s->desk;
     DeskShot  *shot = &k->shot;
@@ -30392,6 +30416,15 @@ static void command(Engine *e, Arena scratch, Str line)
     case CMD_EFFORT:
         cmdeffort(e, scratch, id, j);
         return;
+    case CMD_WALLETLOCK: {
+        Json *a = jsonget(j, "active");
+        if (a->type != JSON_BOOL) {
+            reply(e, scratch, id, 0, "wallet.lock needs active, true or false", {});
+            return;
+        }
+        parnote_walletlock(e, a->boolean);
+        reply(e, scratch, id, 1, {}, {});
+    } return;
     case CMD_SHELLS:
         cmdshells(e, scratch, id);
         return;
@@ -31206,7 +31239,8 @@ static Engine *newengine(Os *os, Arena *perm, Config *cfg, Str statedir,
     Str gh = os_getenv(os, &e->perm, "PROSPERO_TEST_COPILOT_AUTH");
     e->ghauth = gh.len ? gh : copilotgithub;
     e->ghapi  = gh.len ? gh : copilotghapi;
-    e->parnote_wallet_active = os_getenv(os, &e->perm, "PARNOTE_WALLET_ACTIVE") == "1";
+    e->parnote_wallet_env    = os_getenv(os, &e->perm, "PARNOTE_WALLET_ACTIVE") == "1";
+    e->parnote_wallet_active = e->parnote_wallet_env;
     // URL includes refresh in the background now, every ten minutes
     cfgattach(cfg, e->in, 10*e->minute);
     return e;
