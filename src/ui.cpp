@@ -8122,8 +8122,8 @@ static Str mentionelide(Arena *a, Str s, f32 w)
 // candidates the source found, the pick marked, and one line under them
 // saying what they are and which keys work. It takes no input, as the slash
 // popup does not, so the caret keeps blinking and typing goes on. It draws
-// with no rows too, so that the adapter's one line — no files match,
-// indexing, a folder it could not list — is not written to nobody.
+// with no rows too, so that the adapter's one line (no files match,
+// indexing, a folder it could not list) is not written to nobody.
 // Returns the row an assistive tool pressed, else -1.
 static i32 drawmention(Gui *g, Arena a, MentionSrc *src, ImVec2 at, f32 maxw)
 {
@@ -8973,8 +8973,8 @@ static void drawprompt(Gui *g)
     g->promptactive = ImGui::GetActiveID() == id;
     // A pick the box did not take as it ran is dropped: the active box is
     // what applies it (composecb), so a box that ran without it means the
-    // moment it was accepted for has passed — another session's box, or
-    // this one after the user moved away — and it must not land later
+    // moment it was accepted for has passed (another session's box, or
+    // this one after the user moved away) and it must not land later
     if (s->medit.on && !g->promptactive) {
         s->medit.on = 0;
     }
@@ -17743,7 +17743,7 @@ static void drawcfgadd(Gui *g, Arena scratch)
             "responses: OpenAI's Responses API",
             "chatgpt: ChatGPT, signed in to your account",
             "copilot: GitHub Copilot, signed in to your account",
-            "builtin: the built-in model, uncensored Gemma 4 E2B, on this computer",
+            "builtin: the built-in local model (Gemma 4 E2B), on this computer",
         };
         static_assert(countof(kinds) == countof(epkinds), "a label for each kind");
         i32 k = g->addepkind>=0 && g->addepkind<(i32)countof(kinds) ? g->addepkind : 0;

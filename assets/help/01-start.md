@@ -30,7 +30,7 @@ LiteLLM and others) and Anthropic's Messages API.
 Until an endpoint is set up, the empty transcript says so, and its Set
 up a model... button opens the Add endpoint dialog: step 2 below.
 
-It also offers the built-in model, an uncensored Gemma 4 E2B, for
+It also offers the built-in local model (Gemma 4 E2B, 3.4 GB), for
 trying Parnote Studio without a server, an account or a GPU: Download
 fetches its file (3.4 GB) into the state directory, checks it, and adds
 an endpoint for it, `builtin`. The Parnote Studio window runs it on this

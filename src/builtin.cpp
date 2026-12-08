@@ -57,7 +57,7 @@ enum : i32 {
     BL_RUNNING,  // the model's thread's, until BL_FREE
 };
 
-// Parnote Studio's built-in model: an uncensored Q4_0 Gemma 4 E2B with
+// Parnote Studio's built-in model: a Q4_0 Gemma 4 E2B with
 // the same tensor types as the upstream file, plus the shared layers'
 // unused K and V, which gmload leaves unbound (gemma.cpp). The upstream
 // file still loads, named by PROSPERO_BUILTIN_MODEL.
@@ -1012,11 +1012,13 @@ static void blgone(Gui *g)
 // PROSPERO_TEST_BUILTIN_URL, _SIZE and _SHA256.
 
 // One constant, so that a move of the repository is a one-line edit.
-// It names the main branch, not a revision: the pinned SHA-256 below is
-// what makes the download exact, and a changed file fails its check.
+// It names an exact 40-character commit revision, not a branch, so the
+// URL itself is immutable; the pinned SHA-256 below still checks the
+// bytes, and a changed file fails its check.
 static Str const blurl =
-    "https://huggingface.co/Parnote/parnote-gemma-4-e2b-uncensored-q4_0-gguf/"
-    "resolve/main/parnote-gemma-4-e2b-uncensored-q4_0.gguf";
+    "https://huggingface.co/Parnote/gemma-4-e2b-uncensored-GGUF/"
+    "resolve/e91b7f7db3516f7919419aa2c666ede808aab901/"
+    "parnote-gemma-4-e2b-uncensored-q4_0.gguf";
 static Str const blsha =
     "eac4014d84c7c032e00020ecbc9ec3b77dcafc391b91e486a71f428cf4d4fb6d";
 
@@ -1580,11 +1582,11 @@ static void bldrawcard(Gui *g, Arena a)
     ImGui::Spacing();
     ImGui::Spacing();
     ImGui::PushStyleColor(ImGuiCol_Text, g->pal->dim);
-    ImGui::TextWrapped("Or start with the built-in model, an uncensored Gemma 4 "
-                       "E2B (Apache 2.0): zero setup and no GPU, free and "
+    ImGui::TextWrapped("Or start with the built-in local model (Gemma 4 E2B, "
+                       "3.4 GB, Apache 2.0): zero setup and no GPU, free and "
                        "private, it runs on this computer's processor. It is "
                        "slow, and far less capable than the models of a "
-                       "service. A 3.4 GB download.");
+                       "service.");
     ImGui::PopStyleColor();
     bldrawfetch(g, a, 1);
 }

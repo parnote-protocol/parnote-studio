@@ -8,10 +8,10 @@ edit for you.
 
 ## The built-in model
 
-The starter model needs no server, no account and no GPU:
-`parnote-gemma-4-e2b-uncensored-q4_0.gguf`, a `Q4_0` quantization of an
-uncensored (abliterated) Gemma 4 E2B, Apache 2.0. It runs inside the
-Parnote Studio window on the processor, so nothing leaves this computer.
+The built-in local model (Gemma 4 E2B, 3.4 GB) needs no server, no
+account and no GPU: a `Q4_0` quantization of Gemma 4 E2B, Apache 2.0. It
+runs inside the Parnote Studio window on the processor, so nothing
+leaves this computer.
 
 - **Setup:** the empty transcript's Download button fetches the file
   (3.4 GB) from Hugging Face into the state directory's `models` folder,
@@ -19,8 +19,8 @@ Parnote Studio window on the processor, so nothing leaves this computer.
   Cancel keeps what came, to resume later.
 - **Needs:** a processor with AVX2 (x86-64) or the dot product
   instructions (arm64, every Apple processor), and 6 GB of memory.
-- **Uncensored:** it does not refuse requests the way the stock model
-  does. Read what it writes before acting on it, as with any model.
+- **Review:** read what it writes before acting on it, as with any
+  model.
 - **Limits:** it is slow and far less capable than a service's models,
   answers one request at a time, and reads no images.
 

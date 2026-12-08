@@ -200,10 +200,10 @@ fails with a link to sign up for Copilot Free.
 
 ## The built-in model
 
-An endpoint of kind **builtin** is an uncensored Gemma 4 E2B
-(`parnote-gemma-4-e2b-uncensored-q4_0.gguf`, Apache 2.0) that the Parnote
-Studio window runs on this computer's processor: no server, no account,
-no GPU, nothing sent anywhere. The first-run card's Download sets it up;
+An endpoint of kind **builtin** is the built-in local model (Gemma 4
+E2B, 3.4 GB, Apache 2.0) that the Parnote Studio window runs on this
+computer's processor: no server, no account, no GPU, nothing sent
+anywhere. The first-run card's Download sets it up;
 so does Add endpoint... with **builtin**, then Download on its page,
 which also shows where the file is. The file is 3.4 GB, from Hugging
 Face, its SHA-256 checked, kept in the state directory's `models`
