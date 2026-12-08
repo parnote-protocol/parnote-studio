@@ -22754,7 +22754,9 @@ static DriveOp thinops[] = {
 // The built-in model (--builtin, tests/gui.py --mode builtin), faked
 // (PROSPERO_TEST_BUILTIN=fake) as the window's own, its file a few MB
 // from the fake provider. With nothing set up, the first-run card offers
-// to download it: cancelled midway, then resumed, it ends with an
+// to download it once its clear-net notice is acknowledged (the box
+// ticked; the button stays disabled until then): cancelled midway, then
+// resumed, it ends with an
 // endpoint of kind builtin in the configuration, and the card gone. A
 // turn streams; a second session's waits in line behind it
 // (max_concurrent = 1), then runs; one cancelled while it streams ends
@@ -22768,7 +22770,11 @@ static DriveOp builtinops[] = {
     {OP_MARK, 0, 0, 0, 1500, ""},
     FIRSTRUN(1),
     {OP_WAIT, W_NAMED, 0, 0, 5000, "builtin download"},
+    {OP_WAIT, W_NAMED, 0, 0, 5000, "builtin clearnet notice"},
     {OP_SHOT, 0, 0, 0, 300, "builtin-1-card"},
+    {OP_MOVE, T_NAMED, 0, 0, 100, "builtin clearnet ack"},
+    {OP_DOWN, 0, 0, 0, 60, ""},
+    {OP_UP, 0, 0, 0, 300, ""},
     {OP_MOVE, T_NAMED, 0, 0, 100, "builtin download"},
     {OP_DOWN, 0, 0, 0, 60, ""},
     {OP_UP, 0, 0, 0, 300, ""},

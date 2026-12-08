@@ -106,7 +106,7 @@ struct BashGuard {
     b32              ok;
 };
 
-static Str const bashguardmagic = "prospero-bash-guard 3";
+static Str const bashguardmagic = "prospero-bash-guard 4";
 
 static Str const sandboxnames[] = {"off", "seatbelt", "bwrap", "landlock"};
 
@@ -191,6 +191,11 @@ static Str bashguardencode(Arena *a, BashGuard *bg)
     bashguardpaths(&b, "runtime", bg->runtime);
     bashfield(&b, "peers");
     bashfield(&b, bg->peers);
+    // The Tier-3 denies' canonical forms (guardparnotedeny): home's real
+    // path and a walletd --data-dir's
+    bashfield(&b, "homereal");
+    bashfield(&b, bg->g.homereal);
+    bashguardstrs(&b, "walletd", bg->g.walletd);
     bashfield(&b, "end");
     return finish(&b);
 }
@@ -329,6 +334,9 @@ static BashGuard bashguarddecode(Arena *a, Str data)
     g.runtime = bashguardpathsof(a, &in, &bad, "runtime");
     if (bad || bashnext(&in, &bad) != "peers") return r;
     g.peers   = bashnext(&in, &bad);
+    if (bashnext(&in, &bad) != "homereal")     return r;
+    g.g.homereal = bashnext(&in, &bad);
+    g.g.walletd  = bashguardstrsof(a, &in, &bad, "walletd");
     if (bashnext(&in, &bad)!="end" || bad || in.len || !g.g.cwd.len) return r;
     g.ok = 1;
     return g;

@@ -78,8 +78,8 @@ transaction ids and deadlines, and its `OriginReceipt`. A fetched
 receipt is verified by walletd at once (`receipt.verify`, pinned to its
 own device key), and again with Verify: the badge reads
 `SIGNATURE VALID` or `SIGNATURE INVALID`. Export Receipt JSON saves the
-signed receipt; `parnote-walletd verify-receipt FILE` verifies it
-offline.
+signed receipt; `parnote-walletd verify-receipt FILE --pubkey HEX`
+verifies it offline against walletd's device key.
 
 ## Setting up a model
 

@@ -97,8 +97,8 @@ A swap goes like this:
 3. Approve in walletd's confirmer by typing the code. Intents expire
    after 120 seconds.
 4. Follow the escrow in the Swap pane and the Inspector, then export the
-   `OriginReceipt`. `parnote-walletd verify-receipt FILE` verifies it
-   offline.
+   `OriginReceipt`. `parnote-walletd verify-receipt FILE --pubkey HEX`
+   verifies it offline against the device key pinned at pairing.
 
 ## Keyboard shortcuts
 

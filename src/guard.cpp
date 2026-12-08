@@ -518,6 +518,10 @@ struct Guard {
                              // and the user's denies (guarddeny)
     Str              cwd;    // normalized
     Str              home;   // for "~", empty if unknown
+    Str              homereal;  // home's real path (symlinks resolved), or
+                                //   empty: Tier-3 denies hold under both
+    Slice<Str>       walletd;   // a walletd --data-dir's lexical and real
+                                //   paths (PARNOTE_WALLETD_DATA_DIR), denied
     b32              win;
 };
 
@@ -629,8 +633,43 @@ static b32 guardstarts(Str s, Str pre, b32 fold)
     return fold ? equalfold(head, pre) : head == pre;
 }
 
+// Whether path is under the home directory h at a Parnote secret root:
+// ~/.config/parnote or ~/.local/share/parnote (the latter holds walletd's
+// data directory, walletd/, and its socket directory, run/).
+static b32 guardparnotehome(Str h, Str path, b32 win)
+{
+    if (!h.len) {
+        return 0;
+    }
+    for (; h.len>1 && issep(h[h.len-1], win); h.len--) {}
+    if (path.len < h.len) {
+        return 0;
+    }
+    for (iz i = 0; i < h.len; i++) {
+        u8 a = h[i];
+        u8 b = path[i];
+        if (issep(a, win) && issep(b, win)) {
+            continue;
+        }
+        if (win ? (a|0x20)!=(b|0x20) && a!=b : a!=b) {
+            return 0;
+        }
+    }
+    if (path.len > h.len+1 && (h=="/" || path[h.len]=='/')) {
+        Str rel = cuthead(path, h.len + (h=="/" ? 0 : 1));
+        return within(".config/parnote", rel, win) || within(".local/share/parnote", rel, win);
+    }
+    return 0;
+}
+
 // Tier-3 hard denies for Parnote wallet/maker secret paths: *.wal,
-// *.head, admin.sock, keypair*.json, ~/.config/parnote, ~/.local/share/parnote.
+// *.head, admin.sock, keypair*.json, and walletd's secret and state files
+// (keystore.json, walletd.json, walletd.sock, *.job.json, burned_keys.bin,
+// key_allocator.json) wherever they are; ~/.config/parnote and
+// ~/.local/share/parnote (walletd's data and socket directories) under
+// the home directory as given and as its real path, so a symlinked $HOME
+// cannot hide them; and a walletd --data-dir (PARNOTE_WALLETD_DATA_DIR).
+// Callers pass the lexical path and, separately, its real path.
 static Str guardparnotedeny(Guard *g, Str path)
 {
     if (!path.len) {
@@ -640,35 +679,52 @@ static Str guardparnotedeny(Guard *g, Str path)
     for (; slash>0 && path[slash-1]!='/'; slash--) {}
     Str base = cuthead(path, slash);
     b32 win  = g->win;
+    static Str const names[] = {
+        "admin.sock", "keystore.json", "walletd.json", "walletd.sock",
+        "burned_keys.bin", "key_allocator.json",
+    };
+    for (iz i = 0; i < countof(names); i++) {
+        if (win ? equalfold(base, names[i]) : base==names[i]) {
+            return path;
+        }
+    }
     if (guardends(base, ".wal", win) || guardends(base, ".head", win) ||
-            (win ? equalfold(base, "admin.sock") : base=="admin.sock") ||
+            guardends(base, ".job.json", win) ||
             (guardstarts(base, "keypair", win) && guardends(base, ".json", win))) {
         return path;
     }
-    if (g->home.len) {
-        Str h = g->home;
-        for (; h.len>1 && issep(h[h.len-1], win); h.len--) {}
-        if (path.len >= h.len) {
-            b32 match = 1;
-            for (iz i = 0; i < h.len; i++) {
-                u8 a = h[i];
-                u8 b = path[i];
-                if (issep(a, win) && issep(b, win)) {
-                    continue;
-                }
-                if (win ? (a|0x20)!=(b|0x20) && a!=b : a!=b) {
-                    match = 0;
-                    break;
-                }
-            }
-            if (match && path.len > h.len+1 && (h=="/" || path[h.len]=='/')) {
-                Str rel = cuthead(path, h.len + (h=="/" ? 0 : 1));
-                if (within(".config/parnote", rel, win) ||
-                        within(".local/share/parnote", rel, win)) {
-                    return path;
-                }
-            }
+    if (guardparnotehome(g->home, path, win) || guardparnotehome(g->homereal, path, win)) {
+        return path;
+    }
+    for (iz i = 0; i < g->walletd.len; i++) {
+        if (within(g->walletd[i], path, win)) {
+            return path;
         }
+    }
+    return {};
+}
+
+// The Tier-3 deny of a path judged on the file system: by its lexical
+// form, then its real one (realpathof). Fails closed: a path whose parent
+// exists but cannot be resolved (a symlink loop, no search permission),
+// so that its real form is unknown, is denied rather than judged by its
+// name alone.
+static Str guardparnotereal(Os *os, Arena *a, Guard *g, Str lex, Str real)
+{
+    Str d = guardparnotedeny(g, lex);
+    if (d.data) {
+        return d;
+    }
+    d = real.data ? guardparnotedeny(g, real) : Str{};
+    if (d.data) {
+        return d;
+    }
+    iz slash = lex.len;
+    for (; slash>0 && !issep(lex[slash-1], g->win); slash--) {}
+    Str parent = slash>1 ? takehead(lex, slash-1) : Str{};
+    if (parent.len && !os_realpath(os, a, parent).data &&
+            os_stat(os, *a, parent).type != STAT_MISSING) {
+        return lex;
     }
     return {};
 }
@@ -771,6 +827,20 @@ static Guard newguard(Os *os, Arena *perm, Str cwd, Str home, Slice<Str> extra,
     g.win  = win;
     g.home = home;
     g.cwd  = normpath(perm, cwd, ".", win);
+    if (home.len) {
+        // The Tier-3 denies compare canonical paths: home's own real path
+        Str real   = realpathof(os, perm, normpath(perm, g.cwd, home, win), win);
+        g.homereal = real.data && !(real == home) ? real : Str{};
+    }
+    Str wdir = os_getenv(os, perm, "PARNOTE_WALLETD_DATA_DIR");
+    if (wdir.len) {
+        Str lex  = normpath(perm, g.cwd, expandhome(perm, wdir, home, win), win);
+        Str real = realpathof(os, perm, lex, win);
+        g.walletd = push(perm, g.walletd, lex);
+        if (real.data && !(real == lex)) {
+            g.walletd = push(perm, g.walletd, real);
+        }
+    }
     guardroot(os, perm, &g, g.cwd, 0);
     for (iz i = 0; i < extra.len; i++) {
         guardroot(os, perm, &g, extra[i], 0);
@@ -818,7 +888,7 @@ static GuardPath guardpath(Os *os, Arena *a, Guard *g, Str path, b32 read)
     if (!lexok) {
         // The real path is not needed, nor looked for, but for a deny
         Str real = realpathof(os, a, r.path, g->win);
-        Str prd  = real.data ? guardparnotedeny(g, real) : Str{};
+        Str prd  = guardparnotereal(os, a, g, r.path, real);
         if (prd.data) {
             r.deny = prd;
             return r;
@@ -830,7 +900,7 @@ static GuardPath guardpath(Os *os, Arena *a, Guard *g, Str path, b32 read)
     }
 
     r.real = realpathof(os, a, r.path, g->win);
-    Str prd = r.real.data ? guardparnotedeny(g, r.real) : Str{};
+    Str prd = guardparnotereal(os, a, g, r.path, r.real);
     if (prd.data) {
         r.deny = prd;
         return r;

@@ -31,12 +31,17 @@ modes and how to grant more.
 
 The desktop tool, which lets an agent see the screen and drive the mouse
 and keyboard, is off by default: `[desktop] offer` defaults to `none`.
-While a Parnote wallet is active, it is locked off whatever the
-settings say: while `parnote-walletd` reports an open, unlocked wallet
-session (Studio tells each engine with `wallet.lock`), and for good when
-the engine starts with `PARNOTE_WALLET_ACTIVE=1`. A build may lock it off
-entirely. A model can never watch a wallet confirmation or click through
-one.
+While `parnote-walletd` is there, it is locked off whatever the settings
+say, failing closed: each engine checks itself whether walletd's socket
+(`~/.local/share/parnote/run/walletd.sock`, live or stale) is on disk, so
+the lock holds in a headless engine, in Contributor mode and with every
+Parnote pane hidden; Studio also tells each engine with `wallet.lock`
+while it is connected to walletd at all, locked or not, and a disconnect,
+`E_CAPACITY` or the reconnect backoff never lifts it while the socket
+exists. It holds for good when the engine starts with
+`PARNOTE_WALLET_ACTIVE=1`. A desktop helper already running when the
+lock engages is killed at once. A build may lock it off entirely. A model
+can never watch a wallet confirmation or click through one.
 
 ## Tier-3 secret denies
 
@@ -44,8 +49,16 @@ Some paths are denied to the agent's file tools and sandboxed commands
 even inside a working directory or a granted folder, and no permission
 grants them: wallet files
 (`*.wal`, `*.head`), the maker's `admin.sock`, Solana keypairs
-(`keypair*.json`), and the `~/.config/parnote` and `~/.local/share/parnote`
-folders.
+(`keypair*.json`), walletd's secret and state files wherever they are
+(`keystore.json`, `walletd.json`, `walletd.sock`, `*.job.json`,
+`burned_keys.bin`, `key_allocator.json`), the `~/.config/parnote` and
+`~/.local/share/parnote` folders (walletd's data directory `walletd/` and
+socket directory `run/` are inside the latter), and a walletd
+`--data-dir` named by `PARNOTE_WALLETD_DATA_DIR`. Paths are compared in
+canonical form, symlinks resolved, against the home folder as given and
+as its real path, so neither a symlinked `$HOME`, a link into a denied
+folder nor a relative path reaches them; a path whose parent cannot be
+resolved is denied.
 
 ## walletd and Tor
 

@@ -138,6 +138,19 @@ static Str parnote_cstr(char const *s)
     return s ? Str{(u8 *)s, (iz)__builtin_strlen(s)} : Str{};
 }
 
+// A NUL-terminated copy of s for ImGui's C string labels. A Str is a
+// pointer and a length: never assume a NUL byte after its last one
+// (concat, JSON slices and copies end wherever the arena goes on).
+static char const *parnote_z(Arena *a, Str s)
+{
+    char *z = alloc<char>(a, s.len + 1);
+    if (s.len > 0 && s.data) {
+        copybytes(z, s.data, s.len);
+    }
+    z[s.len] = 0;
+    return z;
+}
+
 static f64 parnote_json_num(Json *obj, char const *k1, char const *k2, f64 dflt)
 {
     Json *v = jsonget(obj, parnote_cstr(k1));
@@ -154,6 +167,24 @@ static f64 parnote_json_num(Json *obj, char const *k1, char const *k2, f64 dflt)
     return dflt;
 }
 
+// A block hash as walletd reports one: exactly 64 lowercase hex digits.
+static b32 parnote_ishash64(Str h)
+{
+    if (h.len != 64) {
+        return 0;
+    }
+    for (iz i = 0; i < h.len; i++) {
+        u8 c = h.data[i];
+        if (!(c>='0' && c<='9') && !(c>='a' && c<='f')) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+// SYNCED only for both nodes answering at the same height with the same,
+// valid top hash. Fails closed: an empty, short, malformed or differing
+// hash, or a height mismatch, is never SYNCED.
 static b32 parnote_nodes_synced(ParnoteTelemetry const *t)
 {
     if (!t || !t->node_a.ok || !t->node_b.ok) {
@@ -164,10 +195,7 @@ static b32 parnote_nodes_synced(ParnoteTelemetry const *t)
     }
     Str ha = parnote_cstr(t->node_a.top_hash);
     Str hb = parnote_cstr(t->node_b.top_hash);
-    if (ha.len && hb.len && !(ha == hb)) {
-        return 0;
-    }
-    return 1;
+    return parnote_ishash64(ha) && parnote_ishash64(hb) && ha == hb;
 }
 
 // The top bar's dual-node pill (parnote_drawtopbar), fed only by

@@ -1269,9 +1269,11 @@ struct Engine {
     struct BlForget *blf;    // forgets sent (blforgetsid)
     struct BlForget *freeblf;
     b32         parnote_wallet_active;  // runtime lock disabling TOOL_DESKTOP:
-                                        //   env or session, recomputed
+                                        //   env, session or socket, recomputed
     b32         parnote_wallet_env;     // PARNOTE_WALLET_ACTIVE=1, for good
     b32         parnote_wallet_session; // wallet.lock: walletd's session open
+    Slice<Str>  parnote_socks;          // walletd.sock paths: while any is on
+                                        //   disk the lock holds (fail closed)
     Relay      *relay;    // offers, relayed calls, and those served (relay.cpp)
     SkillFetch *skillfetches;  // relayed skills being fetched
     Terms      *terms;    // terminals' shells (ptyhost.cpp)
@@ -9492,26 +9494,80 @@ static Slice<Str> deskhelper(Engine *e, Arena *a)
 #  define PARNOTE_DISABLE_DESKTOP 0
 #endif
 
-static b32 parnote_desktop_locked(Engine *e)
+// Whether a walletd socket is on disk (live or stale: both fail closed).
+// Anything at the path counts, a socket, a file or a directory; only a
+// path that is not there leaves the lock to the other inputs.
+static b32 parnote_sock_present(Engine *e, Arena scratch)
 {
-    return PARNOTE_DISABLE_DESKTOP || (e && e->parnote_wallet_active);
+    if (!e || !e->parnote_socks.len) {
+        return 0;
+    }
+    for (iz i = 0; i < e->parnote_socks.len; i++) {
+        if (os_stat(e->os, scratch, e->parnote_socks[i]).type != STAT_MISSING) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// The engine's own, authoritative wallet lock: PARNOTE_WALLET_ACTIVE=1,
+// Studio's wallet.lock {active: true}, or a walletd socket on disk. The
+// socket is checked here, by the engine, so the lock holds the same in
+// the GUI, in Contributor mode, with every Parnote pane hidden, while
+// Studio's walletd connection is down or backing off, and in a headless
+// engine no Studio talks to at all: whenever walletd is there, the
+// desktop tool is not.
+static b32 parnote_lock_eval(Engine *e, Arena scratch)
+{
+    if (!e) {
+        return PARNOTE_DISABLE_DESKTOP;
+    }
+    e->parnote_wallet_active = e->parnote_wallet_env || e->parnote_wallet_session ||
+                               parnote_sock_present(e, scratch);
+    return e->parnote_wallet_active;
+}
+
+static b32 parnote_desktop_locked(Engine *e, Arena scratch)
+{
+    return PARNOTE_DISABLE_DESKTOP || (e && (e->parnote_wallet_active || parnote_lock_eval(e, scratch)));
+}
+
+static void deskbroke(Session *s, Arena scratch, Str why);
+
+// Stop a session's desktop helper at once because the wallet lock holds:
+// SIGTERM to its process group first, then SIGKILL to the whole tree
+// (os_kill hard, the reaper's sweep), reaped and cleared by deskbroke,
+// which also ends a call waiting for it.
+static void parnote_deskstop(Session *s, Arena scratch)
+{
+    if (!s->desk.proc) {
+        return;
+    }
+    os_kill(s->e->os, s->desk.proc, 0);
+    deskbroke(s, scratch, "The desktop helper was stopped because a Parnote wallet or "
+              "maker session became active.");
 }
 
 // wallet.lock {active}: Parnote Studio says whether its walletd holds an
-// open wallet session (WP5). The lock is the environment's or the
-// session's: a session ending never lifts PARNOTE_WALLET_ACTIVE=1. While
-// it holds, a desktop call is refused (deskcall), so is one whose ask is
-// answered meanwhile (deskrun), and the next request leaves the tool out
-// (deskoffer).
-static void parnote_walletlock(Engine *e, b32 session)
+// open wallet session (WP5). The lock is the environment's, the
+// session's or the socket's (parnote_lock_eval): a session ending never
+// lifts PARNOTE_WALLET_ACTIVE=1, nor a walletd socket still on disk.
+// While it holds, a desktop call is refused (deskcall), so is one whose
+// ask is answered meanwhile (deskrun), the next request leaves the tool
+// out (deskoffer), and a helper already running is killed here, at once.
+static void parnote_walletlock(Engine *e, Arena scratch, b32 session)
 {
     e->parnote_wallet_session = session != 0;
-    e->parnote_wallet_active  = e->parnote_wallet_env || e->parnote_wallet_session;
+    if (parnote_lock_eval(e, scratch)) {
+        for (Session *s = e->sessions; s; s = s->next) {
+            parnote_deskstop(s, scratch);
+        }
+    }
 }
 
-static Str deskoffer(Engine *e)
+static Str deskoffer(Engine *e, Arena scratch)
 {
-    if (parnote_desktop_locked(e)) {
+    if (parnote_desktop_locked(e, scratch)) {
         return "none";
     }
     return trim(cfgget(e->cfg, "desktop", "", "offer", 0));
@@ -9523,7 +9579,7 @@ static Str deskoffer(Engine *e)
 // does not have. A test's helper (PROSPERO_TEST_DESKTOP) always could.
 static b32 deskusable(Engine *e, Arena scratch)
 {
-    if (parnote_desktop_locked(e)) {
+    if (parnote_desktop_locked(e, scratch)) {
         return 0;
     }
     if (os_getenv(e->os, &scratch, "PROSPERO_TEST_DESKTOP").len) {
@@ -9544,7 +9600,7 @@ static b32 deskusable(Engine *e, Arena scratch)
 // only when offer is all, the default; never where it could not work.
 static u32 deskdeny(Engine *e, Arena scratch, b32 role)
 {
-    Str offer = deskoffer(e);
+    Str offer = deskoffer(e, scratch);
     b32 ok    = role ? offer!="none" : offer=="all";
     return ok && deskusable(e, scratch) ? 0 : (u32)TOOL_OFFMASK;
 }
@@ -10374,7 +10430,7 @@ static Str deskwhat(Session *s, Arena *a, DeskArgs *d, b32 done)
 static Str deskcheck(Session *s, Arena *a, DeskArgs *d)
 {
     Engine *e = s->e;
-    if (deskoffer(e) == "none") {
+    if (deskoffer(e, *a) == "none") {
         return "Desktop control is off: the configuration's [desktop] offer "
                "is none, so nothing was done.";
     } else if (!deskhelper(e, a).len) {
@@ -10410,7 +10466,7 @@ static Str deskcheck(Session *s, Arena *a, DeskArgs *d)
 // reply.
 static b32 deskrun(Session *s, Arena scratch, DeskArgs *d)
 {
-    if (parnote_desktop_locked(s->e)) {
+    if (parnote_desktop_locked(s->e, scratch)) {
         // An ask answered after walletd's session opened (wallet.lock):
         // refused here, where every desktop action starts, as deskcall
         // refuses a call made while it holds
@@ -10722,11 +10778,16 @@ static void deskbroke(Session *s, Arena scratch, Str why)
     nexttool(s, scratch);
 }
 
-// A record of the session's helper: its output, or its end.
+// A record of the session's helper: its output, or its end. A helper
+// still running once the wallet lock holds (a walletd socket appeared, or
+// wallet.lock arrived) is killed on its first record, whatever it says.
 static void deskrecord(Session *s, Arena scratch, Record r)
 {
     DeskRun *k = &s->desk;
-    if (r.type == PROC_TAIL || r.type == PROC_LIMIT) {
+    if (k->proc && parnote_lock_eval(s->e, scratch)) {
+        parnote_deskstop(s, scratch);
+        return;
+    } else if (r.type == PROC_TAIL || r.type == PROC_LIMIT) {
         return;  // not for a helper
     } else if (r.type != PROC_DATA) {
         deskbroke(s, scratch, "The desktop helper stopped, so the action "
@@ -10788,7 +10849,7 @@ static void deskrecord(Session *s, Arena scratch, Record r)
 static b32 deskcall(Session *s, Arena scratch, DeskArgs *d)
 {
     Engine *e   = s->e;
-    if (parnote_desktop_locked(e)) {
+    if (parnote_desktop_locked(e, scratch)) {
         toolstart(s, scratch);
         toolend(s, scratch, "denied",
                 "Desktop tool is disabled while a Parnote wallet or maker session is active.",
@@ -30422,7 +30483,7 @@ static void command(Engine *e, Arena scratch, Str line)
             reply(e, scratch, id, 0, "wallet.lock needs active, true or false", {});
             return;
         }
-        parnote_walletlock(e, a->boolean);
+        parnote_walletlock(e, scratch, a->boolean);
         reply(e, scratch, id, 1, {}, {});
     } return;
     case CMD_SHELLS:
@@ -31241,6 +31302,19 @@ static Engine *newengine(Os *os, Arena *perm, Config *cfg, Str statedir,
     e->ghapi  = gh.len ? gh : copilotghapi;
     e->parnote_wallet_env    = os_getenv(os, &e->perm, "PARNOTE_WALLET_ACTIVE") == "1";
     e->parnote_wallet_active = e->parnote_wallet_env;
+    #if !defined(_WIN32)
+    // walletd's sockets: the default data root's, and a --data-dir's
+    // (PARNOTE_WALLETD_DATA_DIR), which the lock watches (parnote_lock_eval)
+    if (e->home.len) {
+        e->parnote_socks = push(&e->perm, e->parnote_socks,
+                                concat(&e->perm, e->home, "/.local/share/parnote/run/walletd.sock"));
+    }
+    Str wdir = os_getenv(os, &e->perm, "PARNOTE_WALLETD_DATA_DIR");
+    if (wdir.len && wdir[0]=='/') {
+        e->parnote_socks = push(&e->perm, e->parnote_socks,
+                                concat(&e->perm, wdir, "/run/walletd.sock"));
+    }
+    #endif
     // URL includes refresh in the background now, every ten minutes
     cfgattach(cfg, e->in, 10*e->minute);
     return e;

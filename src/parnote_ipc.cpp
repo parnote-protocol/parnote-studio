@@ -726,12 +726,24 @@ static i32 parnote_torstate(Str s)
          : -1;
 }
 
-// Whether walletd holds an open, unlocked wallet session, which turns the
-// engine's desktop tool off (WP5). Connected but not yet saying whether
-// it is locked counts as open: the lock fails closed.
+// Whether walletd holds an open, unlocked wallet session. Connected but
+// not yet saying whether it is locked counts as open: the lock fails
+// closed.
 static b32 parnote_wd_session(ParnoteWalletd *w)
 {
     return w->phase!=PWD_OFF && !(w->lockknown && w->locked);
+}
+
+// What Studio tells the engines (wallet.lock, WP5), failing closed:
+// engaged whenever walletd is there, which is whenever its socket is on
+// disk (sock: live or stale), or a connection to it exists at all, in any
+// phase, locked or not; also while a session is open. Disengaged only
+// with no socket on disk and no connection. A disconnect, E_CAPACITY or
+// the reconnect backoff therefore never lift it while walletd.sock
+// exists, and neither does a hidden pane: nothing here looks at panes.
+static b32 parnote_lock_want(ParnoteWalletd *w, b32 sock)
+{
+    return sock || w->ipc!=0 || w->phase!=PWD_OFF || parnote_wd_session(w);
 }
 
 static ParnoteSwap *parnote_wd_swap(ParnoteWalletd *w, Str id)
@@ -939,8 +951,11 @@ static void parnote_wd_net(ParnoteWalletd *w, Json *n)
 // swap.status's) independently: the summary's canonical form hashes to
 // the digest walletd sent, the code is that digest's, the summary names
 // this intent, and, for a prepare, it echoes every field Studio asked
-// for. Fills out on success; on failure says why, and out is not to be
-// shown.
+// for. A swap walletd resumed from its WAL after a restart (swap.status,
+// state confirmed, reason resumed_from_wal) may come without a code: it
+// is past confirmation, and Studio shows the code of its own digest, so
+// a resumed swap is never hidden. Fills out on success; on failure says
+// why, and out is not to be shown.
 static b32 parnote_wd_check(Arena scratch, Json *ok, ParnotePrepareReq *req,
                             ParnoteSwap *out, char *why, iz whycap)
 {
@@ -969,10 +984,14 @@ static b32 parnote_wd_check(Arena scratch, Json *ok, ParnotePrepareReq *req,
     }
     Str  mine = parnote_summary_digest(&a, jcs);
     char mycode[7];
+    b32  resumed = !req && jsonstr(jsonget(ok, "state")) == "confirmed" &&
+                   jsonstr(jsonget(ok, "reason")) == "resumed_from_wal";
+    b32  nocode  = jsonget(ok, "confirm_code")->type != JSON_STRING;
     if (!(mine == digest)) {
         parnote_seterr(why, whycap, "Studio's summary digest disagrees with walletd's");
         return 0;
-    } else if (!parnote_confirm_code(mine, mycode) || !(parnote_cstr(mycode) == code)) {
+    } else if (!parnote_confirm_code(mine, mycode) ||
+               (!(parnote_cstr(mycode) == code) && !(resumed && nocode))) {
         parnote_seterr(why, whycap, "Studio's confirm code disagrees with walletd's");
         return 0;
     } else if (!(jsonstr(jsonget(summary, "intent_id")) == id)) {
@@ -1004,7 +1023,7 @@ static b32 parnote_wd_check(Arena scratch, Json *ok, ParnotePrepareReq *req,
     }
     parnote_copy_cstr(out->intent_id, sizeof(out->intent_id), id);
     parnote_copy_cstr(out->digest, sizeof(out->digest), digest);
-    parnote_copy_cstr(out->code, sizeof(out->code), code);
+    parnote_copy_cstr(out->code, sizeof(out->code), parnote_cstr(mycode));
     copybytes(out->jcs, jcs.data, jcs.len);
     out->jcs[jcs.len] = 0;
     out->jcslen     = jcs.len;
@@ -1323,7 +1342,9 @@ static b32 parnote_wd_frame(ParnoteWalletd *w, Os *os, Arena scratch, Str frame,
             s  = parnote_wd_newswap(w);
             *s = fresh;
             parnote_wd_deadline(s, now_us);
-            parnote_wd_event(s, "prepared", {}, s->created_ms, -1, 0);
+            b32 resumed = parnote_cstr(fresh.reason) == "resumed_from_wal";
+            parnote_wd_event(s, resumed ? Str("resumed") : Str("prepared"),
+                             resumed ? Str("resumed_from_wal") : Str{}, s->created_ms, -1, 0);
         }
         Str st = jsonstr(jsonget(ok, "state"));
         if (st.len) {

@@ -101,6 +101,8 @@ struct Builtin {
     b32      have;     // the file is there
     i64      partlen;  // bytes of a download to resume
     b32      applied;  // a download's end was seen
+    b32      clearnetok;  // the clear-net disclosure was acknowledged, this
+                          //   window's life: only then may a download start
     Mail     pend;     // taken, not all sent
     Region  *offermem;
     Str      offered;  // the offer last sent, or null for none
@@ -1022,6 +1024,18 @@ static Str const blurl =
 static Str const blsha =
     "eac4014d84c7c032e00020ecbc9ec3b77dcafc391b91e486a71f428cf4d4fb6d";
 
+// Shown before any byte is fetched, with a box to tick: the download is
+// the one request Parnote Studio itself makes on the clear net, outside
+// walletd and Tor, and it never starts in the background (bldownload runs
+// only from the button, and the button only once the box is ticked).
+static char const blclearnet[] =
+    "Clear-net download: this fetches the model (about 3.4 GB) directly "
+    "from Hugging Face (huggingface.co and its CDN) over the ordinary "
+    "internet, not through walletd and not over Tor. Hugging Face and the "
+    "networks in between see this computer's IP address and that it "
+    "downloaded this model. Nothing is fetched until you tick the box and "
+    "press the button.";
+
 enum : i64 {
     BL_SIZE  = 3360154208,
     BL_SLACK = (i64)64 << 20,  // disk space to spare beyond the file
@@ -1366,8 +1380,8 @@ static i64 bltestsize(Gui *g, Arena a)
 static void bldownload(Gui *g, Arena a)
 {
     Builtin *b = blget(g, a);
-    if (!b || blfetchstate(b)==BL_FETCHING) {
-        return;
+    if (!b || !b->clearnetok || blfetchstate(b)==BL_FETCHING) {
+        return;  // never without the clear-net disclosure acknowledged
     }
     BlDown *d = b->down;
     if (!d) {
@@ -1554,6 +1568,17 @@ static void bldrawfetch(Gui *g, Arena a, b32 card)
         return;
     }
 
+    ImGui::PushStyleColor(ImGuiCol_Text, g->pal->dim);
+    ImGui::TextWrapped("%s", blclearnet);
+    ImGui::PopStyleColor();
+    itemnamed(g, "builtin clearnet notice");
+    bool ok = b->clearnetok != 0;
+    if (ImGui::Checkbox("I understand: download from Hugging Face over the clear net##builtin", &ok)) {
+        b->clearnetok = ok;
+    }
+    itemnamed(g, "builtin clearnet ack");
+    itemtip("Required before the download can start: it is not routed through walletd or Tor");
+
     Buf m(&a, 64);
     if (b->partlen) {
         print(&m, "Resume the download (");
@@ -1567,12 +1592,15 @@ static void bldrawfetch(Gui *g, Arena a, b32 card)
         print(&m, " GB)");
     }
     putbyte(&m, 0);
-    if (ImGui::Button((char const *)finish(&m).data)) {
+    ImGui::BeginDisabled(!b->clearnetok);
+    if (ImGui::Button((char const *)finish(&m).data) && b->clearnetok) {
         bldownload(g, a);
     }
+    ImGui::EndDisabled();
     itemnamed(g, "builtin download");
-    itemtip("Download the built-in model from Hugging Face into Parnote Studio's "
-            "state directory, its SHA-256 checked, then add an endpoint for it");
+    itemtip("Download the built-in model from Hugging Face over the clear net (not Tor) "
+            "into Parnote Studio's state directory, its SHA-256 checked, then add an "
+            "endpoint for it");
 }
 
 // On the first-run card, under Set up a model: the built-in model, for

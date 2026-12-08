@@ -16,7 +16,10 @@ leaves this computer.
 - **Setup:** the empty transcript's Download button fetches the file
   (3.4 GB) from Hugging Face into the state directory's `models` folder,
   checks its SHA-256, and adds an endpoint of kind `builtin` for it.
-  Cancel keeps what came, to resume later.
+  Cancel keeps what came, to resume later. This download is a clear-net
+  request, not routed through walletd or Tor (Hugging Face sees this
+  computer's IP address): Studio says so first, and the button works only
+  once you tick the box; nothing is ever fetched in the background.
 - **Needs:** a processor with AVX2 (x86-64) or the dot product
   instructions (arm64, every Apple processor), and 6 GB of memory.
 - **Review:** read what it writes before acting on it, as with any

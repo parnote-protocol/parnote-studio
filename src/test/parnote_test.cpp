@@ -350,8 +350,10 @@ static void test_parnote(Test *t)
         JsonDoc d = jsonparse(a,
             R"({"tor":"READY","observed_at_ms":1000,"cached":false,"min_interval_ms":2000,)"
             R"("max_height_skew":2,"agreement":"agree","agreement_reason":null,)"
-            R"("node_a":{"url":"https://a.example.org","ok":true,"height":12345,"top_hash":"HA","error":null},)"
-            R"("node_b":{"url":"https://b.example.org","ok":true,"height":12345,"top_hash":"HA","error":null},)"
+            R"("node_a":{"url":"https://a.example.org","ok":true,"height":12345,"top_hash":)"
+            R"("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","error":null},)"
+            R"("node_b":{"url":"https://b.example.org","ok":true,"height":12345,"top_hash":)"
+            R"("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","error":null},)"
             R"("mirror":{"url":"https://m.example.org","ok":true,"slot":250000,"next_leaf_index":1248,"error":null}})");
         expect(t, "parnote.telem.sampled", istr(a, parnote_parse_telemetry(d.root, &tm, 7)), "1");
         expect(t, "parnote.telem.a", istr(a, tm.node_a.ok && tm.node_a.height==12345), "1");
@@ -368,6 +370,31 @@ static void test_parnote(Test *t)
                parnote_cstr(parnote_pill_labels[parnote_pill_state(&tm, 0, 1)]), "ZPH: IDLE");
         expect(t, "parnote.pill.nowalletd",
                parnote_cstr(parnote_pill_labels[parnote_pill_state(&tm, 1, 0)]), "ZPH: NO WALLETD");
+
+        // WP8: SYNCED needs both hashes present, 64 lowercase hex and equal;
+        // an empty, short or malformed hash fails closed (never SYNCED)
+        {
+            ParnoteTelemetry ht = tm;
+            char const *bad[][2] = {
+                {"", ""},
+                {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ""},
+                {"", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+                {"HA", "HA"},
+                {"aaaa", "aaaa"},
+                {"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                 "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
+                {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                 "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+            };
+            for (iz i = 0; i < countof(bad); i++) {
+                parnote_copy_cstr(ht.node_a.top_hash, sizeof(ht.node_a.top_hash), parnote_cstr(bad[i][0]));
+                parnote_copy_cstr(ht.node_b.top_hash, sizeof(ht.node_b.top_hash), parnote_cstr(bad[i][1]));
+                expect(t, concat(a, "parnote.synced.failclosed.", istr(a, i)),
+                       istr(a, parnote_nodes_synced(&ht)), "0");
+                expect(t, concat(a, "parnote.synced.failclosed.pill.", istr(a, i)),
+                       parnote_cstr(parnote_pill_labels[parnote_pill_state(&ht, 1, 1)]), "ZPH: DIVERGED");
+            }
+        }
 
         // A cached answer repeats its observation: no second sample
         expect(t, "parnote.telem.cached", istr(a, parnote_parse_telemetry(d.root, &tm, 8)), "0");
@@ -709,6 +736,91 @@ static void test_parnote(Test *t)
         expect(t, "parnote.guard.studio_cfg_allowed", istr(a, studio_cfg.deny.data != 0), "0");
     }
 
+    // 3b. WP8: Tier-3 denies compare canonical paths (a symlinked $HOME,
+    // a link into the deny root, relative paths) and cover every walletd
+    // secret and state file by name, in the guard and the sandbox plan
+    {
+        Os *os = newos(a, 1 << 16);
+        // The test platform makes no parents: every directory, one by one
+        Str dirs[] = {
+            "/data", "/data/u", "/data/u/.local", "/data/u/.local/share",
+            "/data/u/.local/share/parnote", "/data/u/.local/share/parnote/walletd",
+            "/data/u/.local/share/parnote/walletd/swaps", "/data/u/.local/share/parnote/walletd/arti",
+            "/data/u/.local/share/parnote/run", "/data/u/.config", "/data/u/.config/parnote",
+            "/data/u/proj", "/data/u/proj/sub", "/w", "/wd", "/wd/custom",
+        };
+        for (iz i = 0; i < countof(dirs); i++) {
+            os_mkdirs(os, *a, dirs[i]);
+        }
+        vlink(os, "/home/u", "/data/u");                         // $HOME is a symlink
+        vlink(os, "/w/link", "/data/u/.local/share/parnote");    // a link into the root
+        os_write(os, *a, "/w/loopdir", "x");                     // exists, but never
+        vlink(os, "/w/loopdir", "/w/loopdir");                   //   resolves (a loop)
+        addenv(os, a, "PARNOTE_WALLETD_DATA_DIR=/wd/custom");
+        Guard g = newguard(os, a, "/data/u/proj", "/home/u", {}, "", 0);
+        expect(t, "parnote.canon.homereal", g.homereal, "/data/u");
+        expect(t, "parnote.canon.datadir", istr(a, g.walletd.len >= 1 && g.walletd[0] == "/wd/custom"), "1");
+
+        Str blocked[] = {
+            "/data/u/.local/share/parnote/walletd/arti/state.db",  // the real home
+            "/data/u/.local/share/parnote/run/other",
+            "/home/u/.local/share/parnote/walletd/arti/state.db",  // the lexical home
+            "/w/link/walletd/arti/state.db",                       // through a link
+            "../.local/share/parnote/run/x",                       // relative to the cwd
+            "~/.local/share/parnote/walletd",
+            "/wd/custom/walletd/arti/state.db",                    // a --data-dir
+            "keystore.json", "sub/walletd.json", "/w/walletd.sock", "/w/0123abcd.job.json",
+            "/w/burned_keys.bin", "/w/key_allocator.json", "/w/KEYS/keystore.json",
+            "/data/u/.local/share/parnote/walletd/swaps/ab.wal",
+            "/w/loopdir/x",                                        // unresolvable parent
+        };
+        for (iz i = 0; i < countof(blocked); i++) {
+            GuardPath gp = guardpath(os, a, &g, blocked[i], 1);
+            expect(t, concat(a, "parnote.canon.deny.", blocked[i]), istr(a, gp.deny.data != 0), "1");
+            GuardPath gw = guardpath(os, a, &g, blocked[i], 0);
+            expect(t, concat(a, "parnote.canon.deny.write.", blocked[i]), istr(a, gw.deny.data != 0), "1");
+        }
+        Str names[] = {"/x/keystore.json", "/x/walletd.json", "/x/walletd.sock", "/x/a.job.json",
+                       "/x/burned_keys.bin", "/x/key_allocator.json",
+                       "/data/u/.local/share/parnote/walletd/x"};
+        for (iz i = 0; i < countof(names); i++) {
+            expect(t, concat(a, "parnote.canon.lex.", names[i]),
+                   istr(a, guarddenylex(&g, names[i]).data != 0), "1");
+        }
+        Str allowed[] = {"/data/u/proj/readme.md", "/data/u/proj/sub/keys.txt", "/w/job.json.bak"};
+        for (iz i = 0; i < countof(allowed); i++) {
+            expect(t, concat(a, "parnote.canon.allow.", allowed[i]),
+                   istr(a, guardpath(os, a, &g, allowed[i], 1).deny.data != 0), "0");
+        }
+
+        // The bash host gets the canonical forms in the guard file, and the
+        // sandbox denies the Tier-3 roots under both forms of home
+        BashGuard bg = {};
+        bg.g       = g;
+        bg.sandbox = SANDBOX_LANDLOCK;
+        bg.peers   = "/tmp/p";
+        Str       data = bashguardencode(a, &bg);
+        BashGuard back = bashguarddecode(a, data);
+        expect(t, "parnote.canon.guardfile.ok", istr(a, back.ok), "1");
+        expect(t, "parnote.canon.guardfile.homereal", back.g.homereal, "/data/u");
+        expect(t, "parnote.canon.guardfile.walletd",
+               istr(a, back.g.walletd.len == g.walletd.len), "1");
+        expect(t, "parnote.canon.guardfile.v3refused",
+               istr(a, bashguarddecode(a, concat(a, "prospero-bash-guard 3",
+                                                 cuthead(data, 21))).ok), "0");
+        SandboxPlan sp = sandboxplan(a, &back, 0);
+        Str sbdeny[] = {"/data/u/.local/share/parnote/walletd/keystore.json",
+                        "/home/u/.local/share/parnote/walletd/keystore.json",
+                        "/data/u/.local/share/parnote/run/walletd.sock",
+                        "/data/u/.config/parnote/x", "/wd/custom/walletd/walletd.json"};
+        for (iz i = 0; i < countof(sbdeny); i++) {
+            expect(t, concat(a, "parnote.canon.sandbox.read.", sbdeny[i]),
+                   istr(a, sandboxallows(&sp, sbdeny[i], 0)), "0");
+            expect(t, concat(a, "parnote.canon.sandbox.write.", sbdeny[i]),
+                   istr(a, sandboxallows(&sp, sbdeny[i], 1)), "0");
+        }
+    }
+
     // 4. Env stripping for PARNOTE_* and [desktop] offer default + wallet lock
     {
         Str inherited[] = {"PATH=/usr/bin", "PARNOTE_SECRET_KEY=abc",
@@ -727,7 +839,7 @@ static void test_parnote(Test *t)
 
         Engine e = {};
         e.parnote_wallet_active = 1;
-        expect(t, "parnote.desktop.lock.offer", deskoffer(&e), "none");
+        expect(t, "parnote.desktop.lock.offer", deskoffer(&e, *a), "none");
         expect(t, "parnote.desktop.lock.usable", istr(a, deskusable(&e, *a)), "0");
     }
 
@@ -862,15 +974,15 @@ static void test_parnote(Test *t)
         e->cfg = newconfig(v.os, &ea, v.scratch, "/r/h.ini", 0);
         e->ini = e->cfg->ini;
         e->out = newmailbox(&ea, 1<<16, 0, 0);
-        expect(t, "parnote.walletlock.before", deskoffer(e), "all");
+        expect(t, "parnote.walletlock.before", deskoffer(e, v.scratch), "all");
         expect(t, "parnote.walletlock.before.usable", istr(&ea, deskusable(e, v.scratch)), "1");
         command(e, v.scratch, "{\"cmd\":\"wallet.lock\",\"id\":1,\"active\":true}");
         expect(t, "parnote.walletlock.on", istr(&ea, e->parnote_wallet_active), "1");
-        expect(t, "parnote.walletlock.on.offer", deskoffer(e), "none");
+        expect(t, "parnote.walletlock.on.offer", deskoffer(e, v.scratch), "none");
         expect(t, "parnote.walletlock.on.usable", istr(&ea, deskusable(e, v.scratch)), "0");
         command(e, v.scratch, "{\"cmd\":\"wallet.lock\",\"id\":2,\"active\":false}");
         expect(t, "parnote.walletlock.off", istr(&ea, e->parnote_wallet_active), "0");
-        expect(t, "parnote.walletlock.off.offer", deskoffer(e), "all");
+        expect(t, "parnote.walletlock.off.offer", deskoffer(e, v.scratch), "all");
         expect(t, "parnote.walletlock.off.usable", istr(&ea, deskusable(e, v.scratch)), "1");
         command(e, v.scratch, "{\"cmd\":\"wallet.lock\",\"id\":3,\"active\":1}");
         expect(t, "parnote.walletlock.typed", istr(&ea, e->parnote_wallet_active), "0");
@@ -883,10 +995,10 @@ static void test_parnote(Test *t)
         expect(t, "parnote.walletlock.replies.err",
                istr(&ea, find(replies, "wallet.lock needs active") >= 0), "1");
         e->parnote_wallet_env = 1;
-        parnote_walletlock(e, 0);
+        parnote_walletlock(e, v.scratch, 0);
         expect(t, "parnote.walletlock.env.sticky", istr(&ea, e->parnote_wallet_active), "1");
         e->parnote_wallet_env = 0;
-        parnote_walletlock(e, 0);
+        parnote_walletlock(e, v.scratch, 0);
 
         // What Studio tells the engine follows walletd's session: open
         // while connected and not known to be locked, closed when walletd
@@ -901,12 +1013,12 @@ static void test_parnote(Test *t)
         w.locked    = 1;
         expect(t, "parnote.session.locked", istr(&ea, parnote_wd_session(&w)), "0");
         w.locked = 0;
-        parnote_walletlock(e, parnote_wd_session(&w));
+        parnote_walletlock(e, v.scratch, parnote_wd_session(&w));
         expect(t, "parnote.session.desktop.blocked", istr(&ea, deskusable(e, v.scratch)), "0");
         parnote_wd_end(&w, Str("\x01"));
         expect(t, "parnote.session.ended", istr(&ea, parnote_wd_session(&w)), "0");
         expect(t, "parnote.session.ended.why", parnote_cstr(w.err), "walletd closed the connection");
-        parnote_walletlock(e, parnote_wd_session(&w));
+        parnote_walletlock(e, v.scratch, parnote_wd_session(&w));
         expect(t, "parnote.session.desktop.restored", istr(&ea, deskusable(e, v.scratch)), "1");
     }
 
@@ -969,6 +1081,178 @@ static void test_parnote(Test *t)
         expect(t, "parnote.toctou.allowed.answer",
                istr(&ea, find(out, "\"decision\":\"allow\"") >= 0), "1");
         expect(t, "parnote.toctou.noshot", istr(&ea, s->desk.shot.ok), "0");
+    }
+
+    // 9c. WP8 P0: wallet.lock fails CLOSED in the Engine itself. With a
+    // walletd socket on disk (live or stale), the desktop tool is off in
+    // a headless engine no Studio ever told anything, and Studio's
+    // active:false (its connection down, at E_CAPACITY, in backoff, every
+    // Parnote pane hidden) never lifts it; Studio's own decision agrees
+    {
+        Arena  ea = t->perm;
+        CfgEnv v  = newcfgenv(&ea);
+        os_write(v.os, ea, "/r/h.ini", "[desktop]\noffer = all\n");
+        addenv(v.os, &ea, "PROSPERO_TEST_DESKTOP=1");
+        Engine *e = alloc<Engine>(&ea);
+        e->os  = v.os;
+        e->cfg = newconfig(v.os, &ea, v.scratch, "/r/h.ini", 0);
+        e->ini = e->cfg->ini;
+        e->out = newmailbox(&ea, 1<<16, 0, 0);
+        Str sock = "/h/.local/share/parnote/run/walletd.sock";
+        e->parnote_socks = push(&ea, e->parnote_socks, sock);
+        expect(t, "parnote.lockfc.nosock", istr(&ea, deskusable(e, v.scratch)), "1");
+        os_mkdirs(v.os, ea, "/h/.local/share/parnote/run");
+        os_write(v.os, ea, sock, "");  // a stale socket left by a crashed walletd
+        expect(t, "parnote.lockfc.headless.usable", istr(&ea, deskusable(e, v.scratch)), "0");
+        expect(t, "parnote.lockfc.headless.offer", deskoffer(e, v.scratch), "none");
+        expect(t, "parnote.lockfc.headless.active", istr(&ea, e->parnote_wallet_active), "1");
+        command(e, v.scratch, "{\"cmd\":\"wallet.lock\",\"id\":1,\"active\":false}");
+        expect(t, "parnote.lockfc.studio_off.active", istr(&ea, e->parnote_wallet_active), "1");
+        expect(t, "parnote.lockfc.studio_off.usable", istr(&ea, deskusable(e, v.scratch)), "0");
+        os_remove(v.os, ea, sock);  // walletd gone, its socket with it
+        command(e, v.scratch, "{\"cmd\":\"wallet.lock\",\"id\":2,\"active\":false}");
+        expect(t, "parnote.lockfc.gone.active", istr(&ea, e->parnote_wallet_active), "0");
+        expect(t, "parnote.lockfc.gone.usable", istr(&ea, deskusable(e, v.scratch)), "1");
+
+        // Studio's decision: engaged with the socket on disk whatever the
+        // connection does, and while connected whatever walletd says
+        // parnote_lock_want takes no pane visibility at all: hidden panes,
+        // Contributor mode and a headless engine decide alike
+        ParnoteWalletd  wd = {};
+        ParnoteWalletd *w  = &wd;
+        w->torseq  = -1;
+        w->current = -1;
+        expect(t, "parnote.lockfc.want.stale", istr(&ea, parnote_lock_want(w, 1)), "1");
+        expect(t, "parnote.lockfc.want.none", istr(&ea, parnote_lock_want(w, 0)), "0");
+        w->phase     = PWD_READY;
+        w->lockknown = 1;
+        w->locked    = 1;
+        expect(t, "parnote.lockfc.want.locked_but_there", istr(&ea, parnote_lock_want(w, 0)), "1");
+        Os *gos = newos(&ea, 1<<16);
+        parnote_wd_frame(w, gos, v.scratch,
+                         R"({"v":1,"id":0,"err":{"code":"E_CAPACITY","detail":{"table":"connections","limit":16}}})", 1);
+        parnote_wd_end(w, Str("\x01"));  // disconnected, now in backoff
+        w->nextretry = 30000000;
+        expect(t, "parnote.lockfc.want.disconnected.sock", istr(&ea, parnote_lock_want(w, 1)), "1");
+        expect(t, "parnote.lockfc.want.disconnected.nosock", istr(&ea, parnote_lock_want(w, 0)), "0");
+
+    }
+
+    // 9d. WP8 P1: a desktop helper already running is killed at once when
+    // the wallet lock engages, by wallet.lock or by its first record after
+    // a walletd socket appears
+    {
+        Arena  ea = t->perm;
+        CfgEnv v  = newcfgenv(&ea);
+        os_write(v.os, ea, "/r/h.ini", "[desktop]\noffer = all\n");
+        addenv(v.os, &ea, "PROSPERO_TEST_DESKTOP=1");
+        Engine *e = alloc<Engine>(&ea);
+        e->os  = v.os;
+        e->cfg = newconfig(v.os, &ea, v.scratch, "/r/h.ini", 0);
+        e->ini = e->cfg->ini;
+        e->out = newmailbox(&ea, 1<<18, 0, 0);
+        os_mkdirs(v.os, ea, "/s");
+        Session *s = alloc<Session>(&ea);
+        s->e        = e;
+        s->perm     = carve(&ea, 1<<18);
+        s->sid      = "deskkill";
+        s->dir      = "/s";
+        s->outdir   = "/s";
+        s->cwd      = "/s";
+        s->attended = 1;
+        s->log      = logopen(v.os, &ea, v.scratch, "/s/events.jsonl", "deskkill", 1<<20);
+        Block c = {};
+        c.id   = "d1";
+        c.name = "desktop";
+        c.args = "{\"action\":\"screenshot\"}";
+        s->calls   = push(&ea, s->calls, c);
+        s->callidx = 0;
+        e->sessions = s;
+        // A helper already running, between calls (the test platform runs
+        // no processes: a stand-in handle, which its os_kill and
+        // os_procfree ignore; a call waiting on the helper is ended by
+        // deskbroke as every helper failure is)
+        s->desk.proc  = (Proc *)alloc<u8>(&ea, 64);
+        s->desk.id    = 41;
+        s->desk.hello = 1;
+        s->desk.busy  = 0;
+        command(e, v.scratch, "{\"cmd\":\"wallet.lock\",\"id\":1,\"active\":true}");
+        expect(t, "parnote.deskkill.lock.proc", istr(&ea, s->desk.proc != 0), "0");
+        expect(t, "parnote.deskkill.lock.id", istr(&ea, s->desk.id), "0");
+        expect(t, "parnote.deskkill.lock.hello", istr(&ea, s->desk.hello), "0");
+        expect(t, "parnote.deskkill.lock.records", istr(&ea, deskbyid(e, 41) != 0), "0");
+
+        // The socket path: an idle helper, the lock off, then walletd.sock
+        // appears; the helper's next record kills it, whatever it says
+        command(e, v.scratch, "{\"cmd\":\"wallet.lock\",\"id\":2,\"active\":false}");
+        Str sock = "/h/.local/share/parnote/run/walletd.sock";
+        e->parnote_socks = push(&ea, e->parnote_socks, sock);
+        s->desk.proc  = (Proc *)alloc<u8>(&ea, 64);
+        s->desk.id    = 42;
+        s->desk.hello = 1;
+        s->desk.busy  = 0;
+        expect(t, "parnote.deskkill.sock.before", istr(&ea, e->parnote_wallet_active), "0");
+        os_write(v.os, ea, sock, "");
+        Record rec = {};
+        rec.type = PROC_DATA;
+        rec.id   = 42;
+        rec.data = "prospero-desktop reply";
+        rec.ok   = 1;
+        deskrecord(s, v.scratch, rec);
+        expect(t, "parnote.deskkill.sock.proc", istr(&ea, s->desk.proc != 0), "0");
+        expect(t, "parnote.deskkill.sock.active", istr(&ea, e->parnote_wallet_active), "1");
+    }
+
+    // 9e. WP8 P0: a swap walletd resumed from its WAL stays visible:
+    // swap.status with state confirmed and reason resumed_from_wal checks
+    // out with the code walletd recomputed, and without any code at all
+    {
+        Os            *os = newos(&t->perm, 1<<16);
+        Arena          ea = t->perm;
+        ParnoteWalletd w  = {};
+        w.phase   = PWD_READY;
+        w.torseq  = -1;
+        w.current = -1;
+        Str summary = R"({"intent_id":"0123456789abcdef0123456789abcdef","pair":"zephyr:ZPH",)"
+                      R"("direction":"sol_to_zph","amount_in":"1000000000","min_out":"49000000000000",)"
+                      R"("quoted_out":"49786400422025","max_slippage_bps":100,)"
+                      R"("maker_id":"4Ss5JMkXAD9Z7cktFEdrqeMuT6jGMF1pVozTyPHZ6zT4",)"
+                      R"("quote_id":"a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0","node_a":{"top_hash":"07","height":1200},)"
+                      R"("node_b":{"height":1201,"top_hash":"07"},"note":"tab\there \"q\" \\ \u0001 \u00e9",)"
+                      R"("list":[1,-2,true,null],"created_at_ms":1796350000000,"expires_at_ms":1796350120000})";
+        Str dg = "84d2d2c660dcd617a8fdcd59482b4afeab2216b1a3b959738ea6ec2a18a9ddb5";
+        for (i32 variant = 0; variant < 3; variant++) {
+            Str code = variant==0 ? Str("\"168343\"") : variant==1 ? Str("null") : Str("\"000000\"");
+            w = {};
+            w.phase   = PWD_READY;
+            w.torseq  = -1;
+            w.current = -1;
+            w.pend[0] = {9, PREQ_SWAPSTATUS, "0123456789abcdef0123456789abcdef"};
+            Str f = concat(&ea, concat(&ea, R"({"v":1,"id":9,"ok":{"intent_id":"0123456789abcdef0123456789abcdef",)"
+                                        R"("state":"confirmed","reason":"resumed_from_wal","summary":)", summary),
+                           concat(&ea, concat(&ea, R"(,"summary_digest":")", dg),
+                                  concat(&ea, concat(&ea, R"(","confirm_code":)", code),
+                                         R"(,"escrow":{"phase":"waiting","state":null,"reason":"waiting_for_tor","at_ms":1}}})")));
+            parnote_wd_frame(&w, os, ea, f, 1);
+            Str name = concat(&ea, "parnote.resumed.visible.", istr(&ea, variant));
+            // A wrong code is still refused; a recomputed or absent one is shown
+            expect(t, name, istr(&ea, w.nswaps), variant==2 ? "0" : "1");
+            if (variant < 2 && w.nswaps) {
+                expect(t, concat(&ea, name, ".code"), parnote_cstr(w.swaps[0].code), "168343");
+                expect(t, concat(&ea, name, ".state"), parnote_cstr(w.swaps[0].state), "confirmed");
+                expect(t, concat(&ea, name, ".event"), parnote_cstr(w.swaps[0].events[0].state), "resumed");
+            }
+        }
+    }
+
+    // 9f. WP8: labels built from a Str (not NUL-terminated) are copied
+    // with their length before ImGui reads them as C strings
+    {
+        Arena ea = t->perm;
+        u8    raw[8] = {'T', 'o', 'r', 'X', 'X', 'X', 'X', 'X'};  // no NUL after "Tor"
+        char const *z = parnote_z(&ea, Str(raw, 3));
+        expect(t, "parnote.zlabel", parnote_cstr(z), "Tor");
+        expect(t, "parnote.zlabel.empty", parnote_cstr(parnote_z(&ea, Str{})), "");
     }
 
     #if !defined(_WIN32)

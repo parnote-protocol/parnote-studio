@@ -111,12 +111,12 @@ static void parnote_drawtopbar(Gui *g, Arena scratch)
         } else {
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
         }
-        b32 pick = ImGui::SmallButton(name.cdata);
+        b32 pick = ImGui::SmallButton(parnote_z(&t, name));
         ImGui::PopStyleColor();
         itemnamed(g, concat(&t, "mode ", name));
         axselected(g, active);
         char const *key = layoutkey(g, &t, modes[i]);
-        itemtip("%s workspace (%s): %s%s", name.cdata, key ? key : "", tips[i],
+        itemtip("%.*s workspace (%s): %s%s", (int)name.len, (char const *)name.data, key ? key : "", tips[i],
                 active ? ". In use." : ".");
         if (pick) {
             picklayoutnum(g, modes[i]);
@@ -394,8 +394,8 @@ static b32 parnote_anyvisible(Gui *g)
     return p->vis_telemetry || p->vis_maker || p->vis_swap || p->vis_inspector;
 }
 
-// Tell each engine that can hear it whether walletd holds an open wallet
-// session (wallet.lock, WP5): the desktop tool is off while it does.
+// Tell each engine that can hear it whether walletd is there (wallet.lock,
+// WP5, see parnote_lock_want): the desktop tool is off while it is.
 // Only hosts up and offering the cap: an older engine never had the tool
 // lock to begin with, and is left as it is.
 static void parnote_lockengines(Gui *g, b32 active, GuiHost *only)
@@ -428,10 +428,25 @@ static void parnote_lockhello(Gui *g, GuiHost *h)
     }
 }
 
-// The engines' lock follows walletd's session, changes only.
+// Whether walletd's socket is on disk (anything at the path).
+static b32 parnote_sockpresent(Gui *g)
+{
+    Arena a    = g->frame;
+    Str   path = parnote_ipc_path(&a, userhome(g->os, &a));
+    #if defined(_WIN32)
+    (void)path;
+    return 0;
+    #else
+    return path.len && os_stat(g->os, a, path).type != STAT_MISSING;
+    #endif
+}
+
+// The engines' lock follows walletd's presence (parnote_lock_want),
+// changes only. Each engine also watches the socket itself
+// (parnote_lock_eval), so this is the second of two locks, not the only.
 static void parnote_locksync(Gui *g)
 {
-    b32 want = parnote_wd_session(&g->parnote.wd);
+    b32 want = parnote_lock_want(&g->parnote.wd, parnote_sockpresent(g));
     if (want != g->parnote.locksent) {
         g->parnote.locksent = want;
         parnote_lockengines(g, want, 0);
@@ -604,12 +619,12 @@ static u32 parnote_torcolor(Gui *g, i32 tor)
 static void parnote_torpill(Gui *g, Arena scratch)
 {
     ParnoteWalletd *w   = &g->parnote.wd;
-    i32             tor = w->phase==PWD_OFF ? PTOR_NONE : w->tor;
+    i32             tor = w->phase==PWD_OFF || w->tor<0 || w->tor>=PTOR_COUNT ? PTOR_NONE : w->tor;
     Arena           a   = scratch;
     Str label = concat(&a, concat(&a, "Tor (arti): ", parnote_tornames[tor]), "##torpill");
     ImGui::PushStyleColor(ImGuiCol_Text, parnote_torcolor(g, tor));
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
-    b32 open = ImGui::SmallButton((char const *)label.data);
+    b32 open = ImGui::SmallButton(parnote_z(&a, label));
     ImGui::PopStyleColor(2);
     itemnamed(g, "parnote tor pill");
     itemtip("%s", tor==PTOR_READY
@@ -979,16 +994,18 @@ static void drawparnote_inspector(Gui *g)
             parnote_row("Version",   parnote_cstr(w->version));
             parnote_row("Network",   parnote_cstr(w->network));
             parnote_row("Wallet",    !w->lockknown ? Str("unknown") :
-                                     w->locked ? Str("locked") : Str("unlocked (desktop tool off)"));
+                                     w->locked ? Str("locked (desktop tool off while walletd runs)")
+                                               : Str("unlocked (desktop tool off)"));
             parnote_row("Confirmer", parnote_cstr(w->confirmer));
         }
-        i32 tor = w->phase==PWD_OFF ? PTOR_NONE : w->tor;
+        i32 tor = w->phase==PWD_OFF || w->tor<0 || w->tor>=PTOR_COUNT ? PTOR_NONE : w->tor;
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
         ImGui::TextDisabled("Tor (arti)");
         ImGui::TableNextColumn();
         ImGui::PushStyleColor(ImGuiCol_Text, parnote_torcolor(g, tor));
-        ImGui::TextUnformatted((char const *)parnote_tornames[tor].data);
+        Str tn = parnote_tornames[tor];
+        ImGui::TextUnformatted((char const *)tn.data, (char const *)tn.data + tn.len);
         ImGui::PopStyleColor();
         if (tor != PTOR_NONE) {
             Buf b(&a, 128);
@@ -1029,7 +1046,7 @@ static void drawparnote_inspector(Gui *g)
         Str label = concat(&a, concat(&a, concat(&a, takehead(parnote_cstr(s->intent_id), 12),
                            "  "), parnote_cstr(s->state)),
                            concat(&a, "##insp", parnote_cstr(s->intent_id)));
-        if (ImGui::Selectable((char const *)label.data, i == sel)) {
+        if (ImGui::Selectable(parnote_z(&a, label), i == sel)) {
             p->inspsel = i;
             sel        = i;
         }
@@ -1086,7 +1103,7 @@ static void drawparnote_inspector(Gui *g)
         ImGui::TableSetupColumn("Field", ImGuiTableColumnFlags_WidthFixed, 160*g->scale);
         ImGui::TableSetupColumn("Value");
         for (Json *e = ed.root->child; e; e = e->next) {
-            parnote_row((char const *)concat(&a, e->key, "\0").data, parnote_jsonshow(e));
+            parnote_row(parnote_z(&a, e->key), parnote_jsonshow(e));
         }
         ImGui::EndTable();
     }

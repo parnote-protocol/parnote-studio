@@ -552,10 +552,15 @@ if(NOT CMAKE_CROSSCOMPILING OR PROSPERO_CROSS_TESTS)
   add_test(NAME unit COMMAND prospero_test)
   # Studio's sources name no Zephyr or Parnote service endpoint: walletd
   # fetches every one over Tor, Studio polls none (tests/clearnet.py)
+  # The check fails closed: without a Python interpreter the test still
+  # exists, and fails, never skipped or passed.
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)
     add_test(NAME clearnet COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/clearnet.py)
+  else()
+    message(WARNING "No Python 3 interpreter: the clearnet test will fail until one is installed")
+    add_test(NAME clearnet COMMAND ${CMAKE_COMMAND} -E false)
   endif()
   if(PROSPERO_GUI)
     # ImGui's font atlas with the patched FreeType loader (FetchGui.cmake),

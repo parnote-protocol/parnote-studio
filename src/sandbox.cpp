@@ -360,13 +360,26 @@ static SandboxPlan sandboxplan(Arena *a, BashGuard *bg, i32 platform)
         sbrule(&w, bg->keys[i], 0, SBR_DENY, 3);
         sbrule(&r, bg->keys[i], 0, SBR_DENY, 3);
     }
-    if (bg->g.home.len) {
-        Str pcfg  = join(a, bg->g.home, ".config/parnote");
-        Str pdata = join(a, bg->g.home, ".local/share/parnote");
+    // Parnote's Tier-3 roots under home as given and as its real path (a
+    // symlinked $HOME), and a walletd --data-dir: walletd's data directory
+    // (keystore.json, walletd.json, swaps/ with its *.job.json,
+    // burned_keys.bin and key_allocator.json) and socket directory
+    // (run/walletd.sock) are inside them
+    Str homes[] = {bg->g.home, bg->g.homereal};
+    for (iz i = 0; i < countof(homes); i++) {
+        if (!homes[i].len) {
+            continue;
+        }
+        Str pcfg  = join(a, homes[i], ".config/parnote");
+        Str pdata = join(a, homes[i], ".local/share/parnote");
         sbrule(&w, pcfg,  1, SBR_DENY, 3, win);
         sbrule(&r, pcfg,  1, SBR_DENY, 3, win);
         sbrule(&w, pdata, 1, SBR_DENY, 3, win);
         sbrule(&r, pdata, 1, SBR_DENY, 3, win);
+    }
+    for (iz i = 0; i < bg->g.walletd.len; i++) {
+        sbrule(&w, bg->g.walletd[i], 1, SBR_DENY, 3, win);
+        sbrule(&r, bg->g.walletd[i], 1, SBR_DENY, 3, win);
     }
     for (iz i = 0; i < bg->sockets.len; i++) {
         BashGuardPath *s = &bg->sockets[i];

@@ -208,7 +208,10 @@ URL, and no key:
 
 Its file, 3.3 GB, is downloaded once, from Hugging Face, into the state
 directory's `models` folder (the first-run card's Download, or the
-endpoint's page in Settings), its SHA-256 checked. It is free and
+endpoint's page in Settings), its SHA-256 checked. The download is a
+clear-net request (not through walletd or Tor), disclosed before it
+starts: the button works only once its notice is acknowledged, and
+nothing is fetched in the background. It is free and
 private, but slow, and far less capable than a service's models: for
 trying Prospero. It takes a processor with AVX2 (x86-64) or the dot
 product instructions (arm64, every Apple processor), and 6 GB of
