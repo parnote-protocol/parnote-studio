@@ -676,6 +676,16 @@ static b32 os_loopback(Os *, Mailbox *, u32, u64, i32, Str, i32 *) { return 0; }
 static void  os_unlisten(Os *, Listener *) {}
 static Conn *os_connect(Os *, Arena, Str, Mailbox *, u64) { return 0; }
 static b32   os_listening(Os *, Arena, Str) { return 0; }
+// Windows' walletd pipe, simulated: its name from the environment, and
+// "exists" as anything at that path of the test file system.
+static Str os_walletd_pipe(Os *os, Arena *a)
+{
+    return os_getenv(os, a, "PROSPERO_TEST_WALLETD_PIPE");
+}
+static b32 os_pipe_exists(Os *os, Arena scratch, Str name)
+{
+    return name.len && os_stat(os, scratch, name).type != STAT_MISSING;
+}
 static b32   os_connwrite(Os *, Conn *, Str) { return 0; }
 static void  os_connclose(Os *, Conn *) {}
 static Detached os_detach(Os *, Arena, Slice<Str>, Str, Str) { return {}; }

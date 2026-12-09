@@ -1,0 +1,227 @@
+# Cross-platform CI and release matrix for Parnote Studio and
+# parnote-walletd, on the runners that are free for public repositories:
+#
+#   linux-x86_64    ubuntu-latest   Clang and Ninja
+#   macos-arm64     macos-15        Apple Clang and Ninja
+#   macos-x86_64    macos-15-intel  Apple Clang and Ninja
+#   windows-x86_64  windows-latest  w64devkit GCC and Ninja (Studio's Win32
+#                                   edge needs #embed, GNU assembler
+#                                   resources and -municode, which MSVC
+#                                   lacks; the toolchain is the one
+#                                   release.yml pins by SHA-256), and the
+#                                   Rust MSVC toolchain for walletd
+#
+# On every push and pull request each platform builds Parnote Studio
+# (Release) and runs its whole ctest (unit, clearnet, fonts, selftest,
+# ariel_unit, ariel_fuzz and the platform's own suites), then checks out
+# parnote-protocol/parnote at PARNOTE_REF and runs walletd's tests and its
+# release build. On a version tag (v*) each platform also packages
+# parnote-studio, parnote-walletd, README.md and UNLICENSE (.tar.gz on
+# Linux and macOS, .zip on Windows); the release job checks every archive
+# against its digest, writes SHA256SUMS, keeps them as the run's
+# artifacts, and attaches them to a draft GitHub Release of the tag. Run
+# by hand (workflow_dispatch), the platforms package too, as artifacts
+# only.
+#
+# parnote-protocol/parnote is private until its Phase 4 release: its
+# checkout uses the PARNOTE_CHECKOUT_TOKEN secret (read access to that
+# repository only) when it is set, else the run's own token.
+name: ci-release
+
+on:
+  push:
+    branches: [parnote-studio, main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # parnote-walletd's source: the parnote commit this Studio revision was
+  # verified against (Milestone 3).
+  PARNOTE_REPO: parnote-protocol/parnote
+  PARNOTE_REF: 3a4ecc9546c54243688d3d50d98768b01ad8548f
+  W64DEVKIT_VERSION: 2.10.1
+  W64DEVKIT_SHA256: add1edf984ce4d473cfeb7c52e0ab38db73a855bba6c7f564d5e16648eb2896a
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-latest
+          - name: macos-arm64
+            os: macos-15
+          - name: macos-x86_64
+            os: macos-15-intel
+          - name: windows-x86_64
+            os: windows-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with:
+          persist-credentials: false
+          path: studio
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6.1.0
+        with:
+          persist-credentials: false
+          repository: ${{ env.PARNOTE_REPO }}
+          ref: ${{ env.PARNOTE_REF }}
+          token: ${{ secrets.PARNOTE_CHECKOUT_TOKEN || github.token }}
+          path: parnote
+
+      # The headers SDL builds its X11 and Wayland video against (it loads
+      # the libraries at run time), Clang and Ninja.
+      - name: Install the tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang ninja-build \
+              libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
+              libxfixes-dev libxss-dev libxtst-dev libwayland-dev \
+              libxkbcommon-dev wayland-protocols libdecor-0-dev libegl-dev \
+              libgl-dev
+          echo "CC=clang" >>"$GITHUB_ENV"
+          echo "CXX=clang++" >>"$GITHUB_ENV"
+
+      - name: Install the tools (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          command -v ninja >/dev/null || brew install ninja
+          echo "CC=clang" >>"$GITHUB_ENV"
+          echo "CXX=clang++" >>"$GITHUB_ENV"
+
+      # w64devkit, pinned by SHA-256, and Ninja.
+      - name: Install the tools (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          w=w64devkit-x64-$W64DEVKIT_VERSION.7z.exe
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$w" \
+              "https://github.com/skeeto/w64devkit/releases/download/v$W64DEVKIT_VERSION/$w"
+          echo "$W64DEVKIT_SHA256  $RUNNER_TEMP/$w" | sha256sum -c
+          7z x -o"$RUNNER_TEMP" "$RUNNER_TEMP/$w" >/dev/null
+          cygpath -w "$RUNNER_TEMP/w64devkit/bin" >>"$GITHUB_PATH"
+          command -v ninja >/dev/null || choco install ninja --no-progress -y
+          echo "CC=gcc" >>"$GITHUB_ENV"
+          echo "CXX=g++" >>"$GITHUB_ENV"
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Build Parnote Studio (Release)
+        working-directory: studio
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX"
+          cmake --build build
+
+      - name: Test Parnote Studio
+        working-directory: studio
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Test parnote-walletd
+        working-directory: parnote/walletd
+        run: cargo test --locked
+
+      - name: Build parnote-walletd (release)
+        working-directory: parnote/walletd
+        run: cargo build --release --locked
+
+      - name: Package
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+              v=${GITHUB_REF_NAME#v}
+          else
+              v=$(git -C studio rev-parse --short HEAD)
+          fi
+          exe=
+          [ "$RUNNER_OS" = Windows ] && exe=.exe
+          name=parnote-studio-$v-${{ matrix.name }}
+          mkdir -p "dist/$name"
+          cp "studio/build/parnote-studio$exe" "dist/$name/"
+          if [ -f "studio/build/parnote-studio-desktop$exe" ]; then
+              cp "studio/build/parnote-studio-desktop$exe" "dist/$name/"
+          fi
+          if [ -d studio/build/Prospero.app ]; then
+              cp -R studio/build/Prospero.app "dist/$name/Parnote Studio.app"
+          fi
+          cp "parnote/walletd/target/release/parnote-walletd$exe" "dist/$name/"
+          cp studio/README.md studio/UNLICENSE "dist/$name/"
+          cd dist
+          if [ "$RUNNER_OS" = Windows ]; then
+              7z a -tzip "$name.zip" "$name" >/dev/null
+              sha256sum "$name.zip" >"$name.zip.sha256"
+          else
+              tar czf "$name.tar.gz" "$name"
+              shasum -a 256 "$name.tar.gz" >"$name.tar.gz.sha256"
+          fi
+          rm -rf "$name"
+          ls -l
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        with:
+          name: ${{ matrix.name }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: Draft release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write  # gh release create, gh release upload
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: SHA256SUMS
+        working-directory: dist
+        run: |
+          cat ./*.sha256 >SHA256SUMS
+          rm ./*.sha256
+          sha256sum -c SHA256SUMS
+          cat SHA256SUMS
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release
+          path: dist/
+          if-no-files-found: error
+
+      - name: Attach to a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          r=$GITHUB_REPOSITORY
+          if ! gh release view "$GITHUB_REF_NAME" -R "$r" >/dev/null 2>&1; then
+              gh release create "$GITHUB_REF_NAME" -R "$r" --verify-tag --draft \
+                  --title "Parnote Studio $GITHUB_REF_NAME" \
+                  --notes "Parnote Studio and parnote-walletd for Linux, macOS and Windows. Verify each archive against SHA256SUMS."
+          fi
+          gh release upload "$GITHUB_REF_NAME" -R "$r" --clobber dist/*

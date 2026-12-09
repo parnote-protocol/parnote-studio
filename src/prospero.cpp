@@ -461,6 +461,15 @@ static void      os_unlisten(Os *, Listener *);
 static Conn     *os_connect(Os *, Arena scratch, Str endpoint, Mailbox *, u64 id);
 // Whether a process listens at the endpoint: connect, and hang up.
 static b32       os_listening(Os *, Arena scratch, Str endpoint);
+// The named pipe parnote-walletd serves for this user on Windows,
+// \\.\pipe\parnote-walletd-<user SID>; empty elsewhere, and on Windows
+// when the user's SID is unknown (the wallet lock then holds).
+static Str       os_walletd_pipe(Os *, Arena *);
+// Whether a named pipe exists, listening or with every instance busy,
+// without connecting to it (WaitNamedPipe on Windows: any answer but "not
+// found" counts as there, failing closed). Always 0 where endpoints are
+// files (POSIX).
+static b32       os_pipe_exists(Os *, Arena scratch, Str name);
 // Queue bytes for the connection, as os_procwrite: a null string ends
 // the output once the queue is written. Returns 0 if the output is
 // closed or broken, or too much is queued already.

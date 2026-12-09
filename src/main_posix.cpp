@@ -4022,6 +4022,17 @@ static Conn *os_connect(Os *os, Arena, Str endpoint, Mailbox *mbox, u64 id)
     return newconn(os, fd, mbox, id, 0);
 }
 
+// POSIX endpoints are files: no named pipes to watch.
+static Str os_walletd_pipe(Os *, Arena *)
+{
+    return {};
+}
+
+static b32 os_pipe_exists(Os *, Arena, Str)
+{
+    return 0;
+}
+
 static b32 os_listening(Os *, Arena, Str endpoint)
 {
     struct sockaddr_un sa;

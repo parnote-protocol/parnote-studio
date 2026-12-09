@@ -256,7 +256,7 @@ if(WIN32 AND PROSPERO_GUI)
     ${CMAKE_BINARY_DIR}/prospero.manifest @ONLY)
   add_library(prospero_gui OBJECT src/gui_win32.cpp)
   set_property(SOURCE src/gui_win32.cpp APPEND PROPERTY OBJECT_DEPENDS
-    ${PROJECT_SOURCE_DIR}/assets/prospero.ico
+    ${PROJECT_SOURCE_DIR}/assets/parnote.ico
     ${CMAKE_BINARY_DIR}/prospero.manifest)
   target_link_libraries(prospero_gui PRIVATE imgui)
   target_compile_definitions(prospero_gui PRIVATE PROSPERO_GUIEDGE=1)
@@ -442,7 +442,7 @@ if(APPLE AND PROSPERO_GUI)
   # build number (CFBundleVersion) is the time of the build, in seconds:
   # LaunchServices prefers the highest, so that "open -a Prospero" runs
   # the newest of the copies it knows, as in old worktrees. The icon is
-  # assets/prospero.icns (tools/icons.py).
+  # assets/parnote.icns, the Parnote monogram (tools/parnote_icons.py).
   configure_file(assets/Info.plist ${CMAKE_BINARY_DIR}/Info.plist @ONLY)
   add_custom_command(OUTPUT Prospero.app/Contents/MacOS/prospero
     COMMAND ${CMAKE_COMMAND} -E make_directory Prospero.app/Contents/MacOS
@@ -451,15 +451,15 @@ if(APPLE AND PROSPERO_GUI)
             ${CMAKE_BINARY_DIR}/Info.plist Prospero.app/Contents/Info.plist
     COMMAND sh -c "plutil -replace CFBundleVersion -string \"$(date +%s)\" Prospero.app/Contents/Info.plist"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            ${PROJECT_SOURCE_DIR}/assets/prospero.icns
-            Prospero.app/Contents/Resources/prospero.icns
+            ${PROJECT_SOURCE_DIR}/assets/parnote.icns
+            Prospero.app/Contents/Resources/parnote.icns
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
             $<TARGET_FILE:prospero-desktop> Prospero.app/Contents/MacOS/prospero-desktop
     COMMAND ${CMAKE_COMMAND} -E copy
             $<TARGET_FILE:prospero> Prospero.app/Contents/MacOS/prospero
     COMMAND codesign --force ${prospero_signopts} --sign ${prospero_sign} Prospero.app
     DEPENDS prospero prospero-desktop ${CMAKE_BINARY_DIR}/Info.plist
-            ${PROJECT_SOURCE_DIR}/assets/prospero.icns
+            ${PROJECT_SOURCE_DIR}/assets/parnote.icns
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
     VERBATIM
   )

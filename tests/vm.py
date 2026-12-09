@@ -71,7 +71,7 @@ PASSED, FAILED, USAGE, UNAVAILABLE, CANCELLED = 0, 1, 2, 75, 130
 SSHOPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
 RESULTS = "vm.py results: "
 MACFILES = {"cmake/patches/sdl3-clipboard.cmake", "assets/Info.plist",
-            "assets/prospero.icns", "cmake/notarize.cmake"}
+            "assets/parnote.icns", "cmake/notarize.cmake"}
 CORES_BUSY = 3.0       # foreign, not niced, cores over 2 s
 MEM_BUSY = 3 << 30     # MemAvailable
 NICE_IGNORED = 10      # processes at this nice or above are background work

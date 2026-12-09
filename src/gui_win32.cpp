@@ -295,10 +295,11 @@ extern "C" void      w32gui_axdrive(void *, char const *cmd, int len, char *out,
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
 
-// Resources: the icon (assets/prospero.ico, by tools/icons.py: BMPs to
-// 64, then a 256 PNG) and its group, the version information, for the
-// name that notifications and Task Manager show (FileDescription) and
-// the version Explorer's Details show (PROSPERO_VERSION_FIXED, the
+// Resources: the icon (assets/parnote.ico, the Parnote monogram by
+// tools/parnote_icons.py: BMPs to 64, then a 256 PNG) and its group, the
+// version information, for the name that notifications and Task Manager
+// show (FileDescription) and the version Explorer's Details show
+// (PROSPERO_VERSION_FIXED, the
 // fixed numbers, and PROSPERO_VERSION_UTF16, its text, set by CMake), and
 // the manifest (per-monitor DPI awareness v2, common controls v6, the
 // Windows versions it targets, and the version, from
@@ -306,7 +307,7 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM,
 // the assembler's include path (-Wa,-I, set by CMake). The pattern is
 // platform/gui_windows.c in skeeto/tugz, https://github.com/skeeto/tugz.
 // Each .incbin of the icon is a slice at its offset in the file, which
-// tools/icons.py --offsets prints, and must follow it. Strings are
+// tools/parnote_icons.py --offsets prints, and must follow it. Strings are
 // UTF-16, as numbers.
 __asm__(
     "    .section .rsrc,\"dr\"\n"
@@ -363,46 +364,46 @@ __asm__(
     // its ID; then the icons, at their offsets in the file, the PNG last
     "    .p2align 2\n"
     ".Lgrp: .short 0, 1, 8\n"
-    "    .incbin \"assets/prospero.ico\", 6, 12\n"
+    "    .incbin \"assets/parnote.ico\", 6, 12\n"
     "    .short 1\n"
-    "    .incbin \"assets/prospero.ico\", 22, 12\n"
+    "    .incbin \"assets/parnote.ico\", 22, 12\n"
     "    .short 2\n"
-    "    .incbin \"assets/prospero.ico\", 38, 12\n"
+    "    .incbin \"assets/parnote.ico\", 38, 12\n"
     "    .short 3\n"
-    "    .incbin \"assets/prospero.ico\", 54, 12\n"
+    "    .incbin \"assets/parnote.ico\", 54, 12\n"
     "    .short 4\n"
-    "    .incbin \"assets/prospero.ico\", 70, 12\n"
+    "    .incbin \"assets/parnote.ico\", 70, 12\n"
     "    .short 5\n"
-    "    .incbin \"assets/prospero.ico\", 86, 12\n"
+    "    .incbin \"assets/parnote.ico\", 86, 12\n"
     "    .short 6\n"
-    "    .incbin \"assets/prospero.ico\", 102, 12\n"
+    "    .incbin \"assets/parnote.ico\", 102, 12\n"
     "    .short 7\n"
-    "    .incbin \"assets/prospero.ico\", 118, 12\n"
+    "    .incbin \"assets/parnote.ico\", 118, 12\n"
     "    .short 8\n"
     ".Lgrpend:\n"
     "    .p2align 3\n"
-    ".Lico1: .incbin \"assets/prospero.ico\", 134, 1128\n"    // 16x16
+    ".Lico1: .incbin \"assets/parnote.ico\", 134, 1128\n"    // 16x16
     ".Lico1end:\n"
     "    .p2align 3\n"
-    ".Lico2: .incbin \"assets/prospero.ico\", 1262, 1720\n"   // 20x20
+    ".Lico2: .incbin \"assets/parnote.ico\", 1262, 1720\n"   // 20x20
     ".Lico2end:\n"
     "    .p2align 3\n"
-    ".Lico3: .incbin \"assets/prospero.ico\", 2982, 2440\n"   // 24x24
+    ".Lico3: .incbin \"assets/parnote.ico\", 2982, 2440\n"   // 24x24
     ".Lico3end:\n"
     "    .p2align 3\n"
-    ".Lico4: .incbin \"assets/prospero.ico\", 5422, 4264\n"   // 32x32
+    ".Lico4: .incbin \"assets/parnote.ico\", 5422, 4264\n"   // 32x32
     ".Lico4end:\n"
     "    .p2align 3\n"
-    ".Lico5: .incbin \"assets/prospero.ico\", 9686, 6760\n"   // 40x40
+    ".Lico5: .incbin \"assets/parnote.ico\", 9686, 6760\n"   // 40x40
     ".Lico5end:\n"
     "    .p2align 3\n"
-    ".Lico6: .incbin \"assets/prospero.ico\", 16446, 9640\n"  // 48x48
+    ".Lico6: .incbin \"assets/parnote.ico\", 16446, 9640\n"  // 48x48
     ".Lico6end:\n"
     "    .p2align 3\n"
-    ".Lico7: .incbin \"assets/prospero.ico\", 26086, 16936\n" // 64x64
+    ".Lico7: .incbin \"assets/parnote.ico\", 26086, 16936\n" // 64x64
     ".Lico7end:\n"
     "    .p2align 3\n"
-    ".Lico8: .incbin \"assets/prospero.ico\", 43022\n"        // 256x256, PNG
+    ".Lico8: .incbin \"assets/parnote.ico\", 43022\n"        // 256x256, PNG
     ".Lico8end:\n"
     "    .p2align 3\n"
     ".Lman: .incbin \"prospero.manifest\"\n"

@@ -1274,6 +1274,9 @@ struct Engine {
     b32         parnote_wallet_session; // wallet.lock: walletd's session open
     Slice<Str>  parnote_socks;          // walletd.sock paths: while any is on
                                         //   disk the lock holds (fail closed)
+    b32         parnote_pipe_watch;     // Windows: watch walletd's named pipe
+    Str         parnote_pipe;           //   (os_walletd_pipe): while it exists,
+                                        //   or its name is unknown, the lock holds
     Relay      *relay;    // offers, relayed calls, and those served (relay.cpp)
     SkillFetch *skillfetches;  // relayed skills being fetched
     Terms      *terms;    // terminals' shells (ptyhost.cpp)
@@ -9496,11 +9499,17 @@ static Slice<Str> deskhelper(Engine *e, Arena *a)
 
 // Whether a walletd socket is on disk (live or stale: both fail closed).
 // Anything at the path counts, a socket, a file or a directory; only a
-// path that is not there leaves the lock to the other inputs.
+// path that is not there leaves the lock to the other inputs. On Windows
+// walletd's named pipe counts the same way, listening or busy, and so does
+// a pipe whose name is unknown (no user SID): the lock holds.
 static b32 parnote_sock_present(Engine *e, Arena scratch)
 {
-    if (!e || !e->parnote_socks.len) {
+    if (!e) {
         return 0;
+    }
+    if (e->parnote_pipe_watch &&
+            (!e->parnote_pipe.len || os_pipe_exists(e->os, scratch, e->parnote_pipe))) {
+        return 1;
     }
     for (iz i = 0; i < e->parnote_socks.len; i++) {
         if (os_stat(e->os, scratch, e->parnote_socks[i]).type != STAT_MISSING) {
@@ -31307,6 +31316,10 @@ static Engine *newengine(Os *os, Arena *perm, Config *cfg, Str statedir,
     // (PARNOTE_WALLETD_DATA_DIR, normalized as the guard normalizes it),
     // which the lock watches (parnote_lock_eval)
     e->parnote_socks = parnote_walletd_socks(os, &e->perm, e->home, 0);
+    #else
+    // walletd's named pipe for this user, which the lock watches the same way
+    e->parnote_pipe_watch = 1;
+    e->parnote_pipe       = os_walletd_pipe(os, &e->perm);
     #endif
     // URL includes refresh in the background now, every ten minutes
     cfgattach(cfg, e->in, 10*e->minute);

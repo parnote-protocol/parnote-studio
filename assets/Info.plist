@@ -7,7 +7,7 @@
     <key>CFBundleExecutable</key>
     <string>prospero</string>
     <key>CFBundleIconFile</key>
-    <string>prospero</string>
+    <string>parnote</string>
     <key>CFBundleIdentifier</key>
     <string>@prospero_bundle_id@</string>
     <key>CFBundleName</key>

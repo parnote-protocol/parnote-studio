@@ -1989,7 +1989,7 @@ static b32 sdlwindow(Os *os, Gui *g, GuiSdl *p, Arena scratch, Str title)
     }
     #ifndef __APPLE__
     // On macOS the window's icon would replace the Dock's, which is the
-    // bundle's (assets/prospero.icns), on a tile
+    // bundle's (assets/parnote.icns), on a tile
     SDL_Surface *icon = appicon(t, 256);
     if (icon) {
         SDL_SetWindowIcon(p->window, icon);

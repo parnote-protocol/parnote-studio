@@ -677,37 +677,239 @@ static void parnote_ipc_close(ParnoteIpc *c)
 
 #else  // _WIN32
 
-// The plan's Windows endpoint is \\.\pipe\parnote-walletd-<user SID>, its
-// DACL the user's SID alone, PIPE_REJECT_REMOTE_CLIENTS, and the client
-// logging GetNamedPipeClientProcessId. walletd's Win32 server is not
-// there yet (walletd/src/transport/windows.rs refuses to listen), so the
-// client names the pipe and reports itself unavailable, behind the same
-// interface the POSIX transport has.
-struct ParnoteIpc {
-    i32 unused;
+// walletd's Windows endpoint, \\.\pipe\parnote-walletd-<user SID>
+// (walletd/src/transport/windows.rs): owned by the user's SID with a DACL
+// of that SID alone, PIPE_REJECT_REMOTE_CLIENTS, its first instance
+// walletd's. Studio opens it only if the pipe is owned by this user
+// (pipeopen's EqualSid check, as walletd's kernel-enforced DACL checks
+// Studio in turn), at SECURITY_IDENTIFICATION. A reader thread waits on
+// one overlapped read and a stop event, so an idle connection costs no
+// wakeups, and posts each whole frame to the mailbox; the end goes as a
+// last record, as on POSIX.
+enum : i32 {
+    PIPC_ERR_ABORTED       = 995,  // ERROR_OPERATION_ABORTED
+    PIPC_ERR_NOT_CONNECTED = 233,  // ERROR_PIPE_NOT_CONNECTED
 };
 
-static Str parnote_ipc_path(Arena *, Str)
+struct ParnoteIpc {
+    uz       h;
+    uz       stop;      // manual reset: the opener let go
+    uz       rev;       // the reader's overlapped event
+    uz       wev;       // the sender's overlapped event
+    Mailbox *mbox;
+    u32      rectype;
+    u64      gen;
+    i32      refs;      // atomic: the opener's and the reader thread's
+    i32      closing;   // atomic: the opener let go
+    i32     *donep;     // atomic store of 1 as the reader exits, if given
+    b32      broken;    // a send failed (opener's thread only)
+    iz       len;
+    u8       buf[PIPC_HEADER + PIPC_MAXFRAME];
+};
+
+static void parnote_ipc_release(ParnoteIpc *c)
 {
-    return "\\\\.\\pipe\\parnote-walletd";  // the user's SID follows, at connect
+    if (__atomic_sub_fetch(&c->refs, 1, __ATOMIC_ACQ_REL)) {
+        return;
+    }
+    uz hs[] = {c->h, c->stop, c->rev, c->wev};
+    for (i32 i = 0; i < countof(hs); i++) {
+        if (hs[i] && hs[i]!=INVALID_HANDLE_VALUE) {
+            CloseHandle(hs[i]);
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, c);
 }
 
-static ParnoteIpc *parnote_ipc_open(Str, Mailbox *, u32, u64, b32, i32 *, char *err, iz errcap)
+// The user's walletd pipe (os_walletd_pipe); empty when the user's SID is
+// unknown, which the opener reports.
+static Str parnote_ipc_path(Arena *a, Str)
 {
-    parnote_seterr(err, errcap, "walletd's named pipe arrives with the Windows walletd");
+    return os_walletd_pipe(0, a);
+}
+
+// One round of the reader, as the POSIX one: wait for bytes (ms
+// milliseconds, forever if negative) or the stop event, read what came,
+// and post each whole frame. Returns 0 to go on, a PIPC_END_* when the
+// connection ended, or -1 when the opener let go.
+static i32 parnote_ipc_pump(ParnoteIpc *c, i32 ms)
+{
+    if (__atomic_load_n(&c->closing, __ATOMIC_ACQUIRE)) {
+        return -1;
+    }
+    Overlapped ov = {};
+    ov.event = c->rev;
+    ResetEvent(c->rev);
+    iz  room = (iz)sizeof(c->buf) - c->len;
+    b32 ok   = ReadFile(c->h, c->buf+c->len, (i32)room, 0, &ov);
+    i32 err  = ok ? 0 : GetLastError();
+    if (!ok && err!=ERROR_IO_PENDING) {
+        return err==ERROR_BROKEN_PIPE || err==PIPC_ERR_NOT_CONNECTED ? PIPC_END_EOF : PIPC_END_IOERR;
+    }
+    if (!ok) {
+        uz  hs[] = {c->rev, c->stop};
+        i32 w    = WaitForMultipleObjects(2, hs, 0, ms<0 ? INFINITE : ms);
+        if (w != WAIT_OBJECT_0) {
+            CancelIo(c->h);  // this thread's read only
+        }
+    }
+    i32 n = 0;
+    ok = GetOverlappedResult(c->h, &ov, &n, 1);  // done, or cancelled
+    if (__atomic_load_n(&c->closing, __ATOMIC_ACQUIRE)) {
+        return -1;
+    } else if (!ok) {
+        err = GetLastError();
+        return err==PIPC_ERR_ABORTED   ? 0
+             : err==ERROR_BROKEN_PIPE || err==PIPC_ERR_NOT_CONNECTED ? PIPC_END_EOF
+             : PIPC_END_IOERR;
+    }
+    c->len += (iz)n;
+    iz off = 0;
+    for (;;) {
+        Str frame = {};
+        iz  used  = 0;
+        i32 st    = parnote_frame_next(c->buf+off, c->len-off, &frame, &used);
+        if (st == PFRAME_EMPTY) {
+            return PIPC_END_EMPTY;
+        } else if (st == PFRAME_OVERSIZED) {
+            return PIPC_END_OVERSIZED;
+        } else if (st == PFRAME_NEED) {
+            break;
+        }
+        mailpost(c->mbox, c->rectype+PIPC_REC_FRAME, c->gen, frame, 1);
+        off += used;
+    }
+    if (off) {
+        __builtin_memmove(c->buf, c->buf+off, (uz)(c->len-off));
+        c->len -= off;
+    }
     return 0;
 }
 
-static b32 parnote_ipc_send(ParnoteIpc *, Str)
+static void parnote_ipc_reader(void *arg)
 {
-    return 0;
+    ParnoteIpc *c   = (ParnoteIpc *)arg;
+    i32         end = 0;
+    while (!(end = parnote_ipc_pump(c, -1))) {}
+    if (end > 0 && !__atomic_load_n(&c->closing, __ATOMIC_ACQUIRE)) {
+        u8 why = (u8)end;
+        mailpost(c->mbox, c->rectype+PIPC_REC_END, c->gen, Str(&why, 1), 1);
+    }
+    if (c->donep) {
+        __atomic_store_n(c->donep, 1, __ATOMIC_RELEASE);
+    }
+    parnote_ipc_release(c);
 }
 
-static void parnote_ipc_close(ParnoteIpc *) {}
-
-static i32 parnote_ipc_pump(ParnoteIpc *, i32)
+// Connect to walletd's pipe, as the POSIX opener: with thread, a reader
+// thread posts every frame and the end; without it (tests), the caller
+// pumps. Null on failure, with why in err.
+static ParnoteIpc *parnote_ipc_open(Str path, Mailbox *m, u32 rectype, u64 gen,
+                                    b32 thread, i32 *donep, char *err, iz errcap)
 {
-    return PIPC_END_IOERR;
+    if (!path.len) {
+        parnote_seterr(err, errcap, "this user's SID is unknown, so no walletd pipe");
+        return 0;
+    }
+    alignas(16) byte mem[1<<12];
+    Arena scratch = {mem, mem+sizeof(mem)};
+    uz    h       = pipeopen(scratch, path);
+    if (h == INVALID_HANDLE_VALUE) {
+        i32 e = GetLastError();
+        parnote_seterr(err, errcap, e==ERROR_PIPEOWNER      ? Str("the walletd pipe belongs to another user")
+                                  : e==ERROR_FILE_NOT_FOUND ? Str("walletd is not running")
+                                  : Str("cannot connect to walletd's pipe"));
+        return 0;
+    }
+    uz          heap = GetProcessHeap();
+    ParnoteIpc *c    = (ParnoteIpc *)HeapAlloc(heap, HEAP_ZERO_MEMORY, sizeof(ParnoteIpc));
+    if (!c) {
+        CloseHandle(h);
+        parnote_seterr(err, errcap, "out of memory");
+        return 0;
+    }
+    c->h       = h;
+    c->stop    = CreateEventW(0, 1, 0, 0);
+    c->rev     = CreateEventW(0, 1, 0, 0);
+    c->wev     = CreateEventW(0, 1, 0, 0);
+    c->mbox    = m;
+    c->rectype = rectype;
+    c->gen     = gen;
+    c->refs    = 1;
+    c->donep   = donep;
+    if (!c->stop || !c->rev || !c->wev) {
+        parnote_ipc_release(c);
+        parnote_seterr(err, errcap, "cannot make the walletd pipe's events");
+        return 0;
+    }
+    if (!thread) {
+        return c;
+    }
+    c->refs = 2;
+    if (!os_thread(0, parnote_ipc_reader, c)) {
+        c->refs = 1;
+        parnote_ipc_release(c);
+        parnote_seterr(err, errcap, "cannot start the walletd reader thread");
+        return 0;
+    }
+    return c;
+}
+
+// Write all of p, each write bounded by a second: a request is far
+// smaller than the pipe's buffer, so one that cannot finish means walletd
+// stopped reading.
+static b32 parnote_ipc_write(ParnoteIpc *c, u8 *p, iz len)
+{
+    while (len > 0) {
+        Overlapped ov = {};
+        ov.event = c->wev;
+        ResetEvent(c->wev);
+        b32 ok = WriteFile(c->h, p, (i32)len, 0, &ov);
+        if (!ok && GetLastError()!=ERROR_IO_PENDING) {
+            return 0;
+        }
+        i32 n = 0;
+        if (!ok && WaitForSingleObject(c->wev, 1000)!=WAIT_OBJECT_0) {
+            CancelIo(c->h);  // this thread's write only
+            GetOverlappedResult(c->h, &ov, &n, 1);
+            return 0;
+        }
+        if (!GetOverlappedResult(c->h, &ov, &n, 1) || n<=0) {
+            return 0;
+        }
+        p   += n;
+        len -= n;
+    }
+    return 1;
+}
+
+static b32 parnote_ipc_send(ParnoteIpc *c, Str payload)
+{
+    if (!c || c->broken || payload.len<1 || payload.len>PIPC_MAXFRAME) {
+        return 0;
+    }
+    u8 head[PIPC_HEADER] = {
+        (u8)(payload.len >> 24), (u8)(payload.len >> 16),
+        (u8)(payload.len >> 8),  (u8)payload.len,
+    };
+    if (!parnote_ipc_write(c, head, PIPC_HEADER) || !parnote_ipc_write(c, payload.data, payload.len)) {
+        c->broken = 1;
+        SetEvent(c->stop);  // the reader then ends it
+        return 0;
+    }
+    return 1;
+}
+
+// Let go of the connection: the reader thread wakes, posts nothing more,
+// and frees it once it exits; this never waits for it.
+static void parnote_ipc_close(ParnoteIpc *c)
+{
+    if (!c) {
+        return;
+    }
+    __atomic_store_n(&c->closing, 1, __ATOMIC_RELEASE);
+    SetEvent(c->stop);
+    parnote_ipc_release(c);
 }
 
 #endif  // _WIN32
@@ -748,12 +950,16 @@ static b32 parnote_lock_want(ParnoteWalletd *w, b32 sock)
 
 // Whether any walletd socket is on disk (anything at a path): the
 // default data root's, or a PARNOTE_WALLETD_DATA_DIR's, normalized as the
-// guard and the engine normalize it (parnote_walletd_socks).
+// guard and the engine normalize it (parnote_walletd_socks). On Windows,
+// whether walletd's named pipe exists (os_pipe_exists).
 static b32 parnote_sockpresent_at(Os *os, Arena scratch, Str home)
 {
     #if defined(_WIN32)
-    (void)os, (void)scratch, (void)home;
-    return 0;
+    // walletd's named pipe, listening or busy; an unknown name (no user
+    // SID) counts as there: the lock fails closed
+    (void)home;
+    Str pipe = os_walletd_pipe(os, &scratch);
+    return !pipe.len || os_pipe_exists(os, scratch, pipe);
     #else
     Slice<Str> socks = parnote_walletd_socks(os, &scratch, home, 0);
     for (iz i = 0; i < socks.len; i++) {

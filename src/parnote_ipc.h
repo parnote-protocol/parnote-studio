@@ -7,8 +7,10 @@
 // background reader thread that blocks in poll on the socket and a wake
 // pipe, so an idle connection costs no wakeups. Each whole frame it reads
 // goes to a Mailbox as one record; the connection's end goes as a last
-// record. Windows has the same interface over the named pipe of the plan,
-// stubbed until the Win32 walletd lands. Everything else here is portable
+// record. Windows has the same interface over walletd's named pipe,
+// \\.\pipe\parnote-walletd-<user SID>, read by a thread that waits on an
+// overlapped read and a stop event, opened only when the pipe is owned by
+// this user. Everything else here is portable
 // and runs on the GUI thread: the request builder, the protocol state, and
 // the independent check of each spend summary.
 

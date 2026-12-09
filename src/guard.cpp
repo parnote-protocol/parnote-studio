@@ -633,9 +633,22 @@ static b32 guardstarts(Str s, Str pre, b32 fold)
     return fold ? equalfold(head, pre) : head == pre;
 }
 
-// Whether path is under the home directory h at a Parnote secret root:
-// ~/.config/parnote or ~/.local/share/parnote (the latter holds walletd's
-// data directory, walletd/, and its socket directory, run/).
+// Parnote's secret roots relative to the home directory: walletd's data
+// and socket directories (~/.local/share/parnote, walletd's default on
+// Linux and macOS), ~/.config/parnote, and macOS's
+// ~/Library/Application Support/parnote; on Windows also the default
+// %LOCALAPPDATA% and %APPDATA% roots under the profile (walletd's data
+// root is %LOCALAPPDATA%\parnote). Windows compares them without case and
+// with either separator (within, normpath).
+static Str const parnote_homeroots[] = {
+    ".config/parnote", ".local/share/parnote", "Library/Application Support/parnote",
+};
+static Str const parnote_winroots[] = {
+    "AppData/Local/parnote", "AppData/Roaming/parnote",
+};
+
+// Whether path is under the home directory h at a Parnote secret root
+// (parnote_homeroots, and parnote_winroots on Windows).
 static b32 guardparnotehome(Str h, Str path, b32 win)
 {
     if (!h.len) {
@@ -657,9 +670,37 @@ static b32 guardparnotehome(Str h, Str path, b32 win)
     }
     if (path.len > h.len+1 && (h=="/" || path[h.len]=='/')) {
         Str rel = cuthead(path, h.len + (h=="/" ? 0 : 1));
-        return within(".config/parnote", rel, win) || within(".local/share/parnote", rel, win);
+        for (iz i = 0; i < countof(parnote_homeroots); i++) {
+            if (within(parnote_homeroots[i], rel, win)) {
+                return 1;
+            }
+        }
+        for (iz i = 0; win && i < countof(parnote_winroots); i++) {
+            if (within(parnote_winroots[i], rel, win)) {
+                return 1;
+            }
+        }
     }
     return 0;
+}
+
+// Windows: walletd's roots named by the environment, %LOCALAPPDATA%\parnote
+// and %APPDATA%\parnote, normalized (drive letter, separators, . and ..);
+// none elsewhere, or for a variable unset or not absolute.
+static Slice<Str> parnote_appdata_roots(Os *os, Arena *a, b32 win)
+{
+    Slice<Str> r = {};
+    if (!win) {
+        return r;
+    }
+    Str vars[] = {"LOCALAPPDATA", "APPDATA"};
+    for (iz i = 0; i < countof(vars); i++) {
+        Str v = os_getenv(os, a, vars[i]);
+        if (v.len && pathroot(v, win)) {
+            r = push(a, r, normpath(a, v, "parnote", win));
+        }
+    }
+    return r;
 }
 
 // A walletd --data-dir named by PARNOTE_WALLETD_DATA_DIR, normalized the
@@ -697,10 +738,12 @@ static Slice<Str> parnote_walletd_socks(Os *os, Arena *a, Str home, b32 win)
 // Tier-3 hard denies for Parnote wallet/maker secret paths: *.wal,
 // *.head, admin.sock, keypair*.json, and walletd's secret and state files
 // (keystore.json, walletd.json, walletd.sock, *.job.json, burned_keys.bin,
-// key_allocator.json) wherever they are; ~/.config/parnote and
-// ~/.local/share/parnote (walletd's data and socket directories) under
-// the home directory as given and as its real path, so a symlinked $HOME
-// cannot hide them; and a walletd --data-dir (PARNOTE_WALLETD_DATA_DIR).
+// key_allocator.json) wherever they are; the home roots (parnote_homeroots:
+// ~/.config/parnote, ~/.local/share/parnote with walletd's data and socket
+// directories, ~/Library/Application Support/parnote, and on Windows
+// AppData's) under the home directory as given and as its real path, so a
+// symlinked $HOME cannot hide them; the Windows %LOCALAPPDATA% and
+// %APPDATA% roots; and a walletd --data-dir (PARNOTE_WALLETD_DATA_DIR).
 // Callers pass the lexical path and, separately, its real path.
 static Str guardparnotedeny(Guard *g, Str path)
 {
@@ -875,17 +918,32 @@ static Guard newguard(Os *os, Arena *perm, Str cwd, Str home, Slice<Str> extra,
         g.homereal = real.data && !(real == home) ? real : Str{};
     }
     // Canonical forms denied besides the lexical ones: the real paths of
-    // ~/.config/parnote and ~/.local/share/parnote themselves (either may
-    // be a symlink to elsewhere), and a walletd --data-dir, lexical and real
+    // the home roots themselves (any may be a symlink to elsewhere), the
+    // Windows %LOCALAPPDATA% and %APPDATA% roots, and a walletd --data-dir,
+    // lexical and real
     if (home.len) {
-        Str hn      = normpath(perm, g.cwd, home, win);
-        Str roots[] = {".config/parnote", ".local/share/parnote"};
-        for (iz i = 0; i < countof(roots); i++) {
+        Str hn = normpath(perm, g.cwd, home, win);
+        Slice<Str> roots = {};
+        for (iz i = 0; i < countof(parnote_homeroots); i++) {
+            roots = push(perm, roots, parnote_homeroots[i]);
+        }
+        for (iz i = 0; win && i < countof(parnote_winroots); i++) {
+            roots = push(perm, roots, parnote_winroots[i]);
+        }
+        for (iz i = 0; i < roots.len; i++) {
             Str lex  = normpath(perm, hn, roots[i], win);
             Str real = realpathof(os, perm, lex, win);
             if (real.data && !(real == lex)) {
                 g.walletd = push(perm, g.walletd, real);
             }
+        }
+    }
+    Slice<Str> appdata = parnote_appdata_roots(os, perm, win);
+    for (iz i = 0; i < appdata.len; i++) {
+        Str real = realpathof(os, perm, appdata[i], win);
+        g.walletd = push(perm, g.walletd, appdata[i]);
+        if (real.data && !(real == appdata[i])) {
+            g.walletd = push(perm, g.walletd, real);
         }
     }
     Str wdir = parnote_walletd_dir(os, perm, home, win);

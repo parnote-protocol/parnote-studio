@@ -3267,6 +3267,27 @@ static Str usersid(Arena *a)
     return r;
 }
 
+// parnote-walletd's pipe for this user (walletd's transport::windows).
+static Str os_walletd_pipe(Os *, Arena *a)
+{
+    Str sid = usersid(a);
+    return sid.len ? concat(a, "\\\\.\\pipe\\parnote-walletd-", sid) : Str{};
+}
+
+// WaitNamedPipe answers without connecting: true while an instance is
+// free, ERROR_SEM_TIMEOUT while every one is busy, ERROR_FILE_NOT_FOUND
+// when no pipe of that name exists. Only the last counts as absent.
+static b32 os_pipe_exists(Os *, Arena scratch, Str name)
+{
+    if (!name.len || hasnul(name)) {
+        return 1;
+    }
+    if (WaitNamedPipeW(towide(&scratch, name).data, 1)) {
+        return 1;
+    }
+    return GetLastError() != ERROR_FILE_NOT_FOUND;
+}
+
 static Str os_endpoint(Os *os, Arena *a, Str statedir, Str name)
 {
     if (hasnul(statedir) || hasnul(name)) {

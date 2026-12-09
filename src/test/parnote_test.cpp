@@ -925,6 +925,138 @@ static void test_parnote(Test *t)
         expect(t, "parnote.datadir.engine.locked", istr(&ea, deskusable(e, v.scratch)), "0");
     }
 
+    // 3e. M3: macOS's ~/Library/Application Support/parnote is a Tier-3
+    // root too, in the guard and the sandbox plan
+    {
+        Os *os = newos(a, 1 << 16);
+        Str dirs[] = {"/Users", "/Users/u", "/Users/u/Library", "/Users/u/Library/Application Support",
+                      "/Users/u/Library/Application Support/parnote", "/Users/u/proj"};
+        for (iz i = 0; i < countof(dirs); i++) {
+            os_mkdirs(os, *a, dirs[i]);
+        }
+        Guard g = newguard(os, a, "/Users/u/proj", "/Users/u", {}, "", 0);
+        Str blocked[] = {"/Users/u/Library/Application Support/parnote/walletd/state.db",
+                         "~/Library/Application Support/parnote/run/x",
+                         "../Library/Application Support/parnote"};
+        for (iz i = 0; i < countof(blocked); i++) {
+            expect(t, concat(a, "parnote.macos.deny.", blocked[i]),
+                   istr(a, guardpath(os, a, &g, blocked[i], 1).deny.data != 0), "1");
+            expect(t, concat(a, "parnote.macos.deny.write.", blocked[i]),
+                   istr(a, guardpath(os, a, &g, blocked[i], 0).deny.data != 0), "1");
+        }
+        Str allowed[] = {"/Users/u/Library/Application Support/parnote-studio/x",
+                         "/Users/u/proj/Library/Application Support/parnote.md"};
+        for (iz i = 0; i < countof(allowed); i++) {
+            expect(t, concat(a, "parnote.macos.allow.", allowed[i]),
+                   istr(a, guardpath(os, a, &g, allowed[i], 1).deny.data != 0), "0");
+        }
+        BashGuard bg = {};
+        bg.g       = g;
+        bg.sandbox = SANDBOX_LANDLOCK;
+        bg.peers   = "/tmp/p";
+        SandboxPlan sp = sandboxplan(a, &bg, 0);
+        Str k = "/Users/u/Library/Application Support/parnote/walletd/keystore.json";
+        expect(t, "parnote.macos.sandbox.read", istr(a, sandboxallows(&sp, k, 0)), "0");
+        expect(t, "parnote.macos.sandbox.write", istr(a, sandboxallows(&sp, k, 1)), "0");
+    }
+
+    // 3f. M3: Windows Tier-3 roots, compared without case and with either
+    // separator: %LOCALAPPDATA%\parnote (walletd's data root), %APPDATA%\parnote
+    // wherever the environment puts them, the profile's defaults, a
+    // PARNOTE_WALLETD_DATA_DIR, and walletd's secret files by name
+    {
+        Os *os = newos(a, 1 << 16);
+        Str dirs[] = {"C:/W", "C:/W/Sub", "D:/Data", "D:/Data/Local", "E:/wd"};
+        for (iz i = 0; i < countof(dirs); i++) {
+            os_mkdirs(os, *a, dirs[i]);
+        }
+        addenv(os, a, "LOCALAPPDATA=D:\\Data\\Local");
+        addenv(os, a, "APPDATA=C:\\Users\\U\\AppData\\Roaming");
+        addenv(os, a, "PARNOTE_WALLETD_DATA_DIR=E:\\wd\\.\\pn");
+        Guard g = newguard(os, a, "C:\\W", "C:\\Users\\U", {}, "", 1);
+        Str blocked[] = {
+            "D:\\Data\\Local\\parnote\\walletd\\keystore.json",   // %LOCALAPPDATA%
+            "d:/data/LOCAL/PARNOTE/walletd/zephyr/wallet.json",  // case, separators
+            "D:\\Data\\Local\\parnote",
+            "C:\\Users\\U\\AppData\\Roaming\\parnote\\x",        // %APPDATA%
+            "c:\\users\\u\\appdata\\local\\parnote\\walletd",    // the profile's default
+            "~\\AppData\\Local\\Parnote\\walletd\\receipts\\r.json",
+            "C:/Users/U/Library/Application Support/parnote/x",
+            "C:/Users/U/.local/share/parnote/walletd/x",
+            "E:\\wd\\pn\\walletd\\swaps\\ab.wal",                 // a --data-dir
+            "E:/WD/PN/walletd/x",
+            "C:\\W\\Sub\\KEYSTORE.JSON",                         // by name, any case
+            "C:\\W\\walletd.json", "C:\\W\\x.job.json",
+        };
+        for (iz i = 0; i < countof(blocked); i++) {
+            expect(t, concat(a, "parnote.win.deny.", blocked[i]),
+                   istr(a, guardpath(os, a, &g, blocked[i], 1).deny.data != 0), "1");
+            expect(t, concat(a, "parnote.win.deny.write.", blocked[i]),
+                   istr(a, guardpath(os, a, &g, blocked[i], 0).deny.data != 0), "1");
+        }
+        Str allowed[] = {"C:\\W\\readme.md", "D:\\Data\\Local\\parnote-studio\\x",
+                         "C:\\Users\\U\\AppData\\Local\\Programs\\x", "C:/W/parnote/notes.txt"};
+        for (iz i = 0; i < countof(allowed); i++) {
+            expect(t, concat(a, "parnote.win.allow.", allowed[i]),
+                   istr(a, guardpath(os, a, &g, allowed[i], 1).deny.data != 0), "0");
+        }
+        // The guard file carries the environment roots to the bash host
+        BashGuard bg = {};
+        bg.g       = g;
+        bg.sandbox = SANDBOX_LANDLOCK;
+        bg.peers   = "/tmp/p";
+        BashGuard back = bashguarddecode(a, bashguardencode(a, &bg));
+        b32 local = 0, roaming = 0;
+        for (iz i = 0; i < back.g.walletd.len; i++) {
+            local   |= back.g.walletd[i] == "D:/Data/Local/parnote";
+            roaming |= back.g.walletd[i] == "C:/Users/U/AppData/Roaming/parnote";
+        }
+        expect(t, "parnote.win.guardfile.local", istr(a, back.ok && local), "1");
+        expect(t, "parnote.win.guardfile.roaming", istr(a, roaming), "1");
+        // No Windows roots on POSIX, whatever the environment says
+        expect(t, "parnote.win.posix.none", istr(a, parnote_appdata_roots(os, a, 0).len), "0");
+        expect(t, "parnote.win.roots", istr(a, parnote_appdata_roots(os, a, 1).len), "2");
+    }
+
+    // 3g. M3: on Windows the engine's wallet lock watches walletd's named
+    // pipe the way it watches the socket: held while the pipe exists, and
+    // held when its name is unknown (no user SID); Studio's own check too
+    {
+        Arena  ea = t->perm;
+        CfgEnv v  = newcfgenv(&ea);
+        os_write(v.os, ea, "/r/h.ini", "[desktop]\noffer = all\n");
+        addenv(v.os, &ea, "PROSPERO_TEST_DESKTOP=1");
+        Engine *e = alloc<Engine>(&ea);
+        e->os  = v.os;
+        e->cfg = newconfig(v.os, &ea, v.scratch, "/r/h.ini", 0);
+        e->ini = e->cfg->ini;
+        e->out = newmailbox(&ea, 1<<16, 0, 0);
+        Str pipe = "/pipe/parnote-walletd-S-1-5-21-1-2-3-1001";
+        e->parnote_pipe_watch = 1;
+        e->parnote_pipe       = pipe;
+        expect(t, "parnote.pipe.absent", istr(&ea, deskusable(e, v.scratch)), "1");
+        os_mkdirs(v.os, ea, "/pipe");
+        os_write(v.os, ea, pipe, "");  // walletd listening
+        expect(t, "parnote.pipe.present", istr(&ea, deskusable(e, v.scratch)), "0");
+        expect(t, "parnote.pipe.present.offer", deskoffer(e, v.scratch), "none");
+        command(e, v.scratch, "{\"cmd\":\"wallet.lock\",\"id\":1,\"active\":false}");
+        expect(t, "parnote.pipe.studio_off", istr(&ea, e->parnote_wallet_active), "1");
+        os_remove(v.os, ea, pipe);
+        command(e, v.scratch, "{\"cmd\":\"wallet.lock\",\"id\":2,\"active\":false}");
+        expect(t, "parnote.pipe.gone", istr(&ea, deskusable(e, v.scratch)), "1");
+        e->parnote_pipe = {};  // the user's SID unknown: fail closed
+        expect(t, "parnote.pipe.unknown", istr(&ea, deskusable(e, v.scratch)), "0");
+        e->parnote_pipe_watch = 0;  // POSIX: no pipe to watch
+        command(e, v.scratch, "{\"cmd\":\"wallet.lock\",\"id\":3,\"active\":false}");
+        expect(t, "parnote.pipe.posix", istr(&ea, deskusable(e, v.scratch)), "1");
+        // The platform's own answer, simulated by the test platform
+        addenv(v.os, &ea, concat(&ea, "PROSPERO_TEST_WALLETD_PIPE=", pipe));
+        expect(t, "parnote.pipe.name", os_walletd_pipe(v.os, &ea), pipe);
+        expect(t, "parnote.pipe.os.absent", istr(&ea, os_pipe_exists(v.os, v.scratch, pipe)), "0");
+        os_write(v.os, ea, pipe, "");
+        expect(t, "parnote.pipe.os.present", istr(&ea, os_pipe_exists(v.os, v.scratch, pipe)), "1");
+    }
+
     // 4. Env stripping for PARNOTE_* and [desktop] offer default + wallet lock
     {
         Str inherited[] = {"PATH=/usr/bin", "PARNOTE_SECRET_KEY=abc",
