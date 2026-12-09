@@ -299,7 +299,9 @@ def builtinenv(url):
     """The builtin mode's environment: the window answers for its model
     without it (PROSPERO_TEST_BUILTIN=fake), and its file is 3 MiB of
     zeros from the fake provider, sent at 1 MiB a second, by way of a
-    redirect, as Hugging Face's go to its CDN."""
+    redirect, as Hugging Face's go to its CDN. Only a debug build honors
+    these variables (testenv): a Release build ignores them and always
+    fetches the pinned model."""
     n = 3 << 20
     to = urllib.parse.quote(f"/fake/bytes?n={n}&rate={1 << 20}", safe="")
     return {"PROSPERO_TEST_BUILTIN": "fake",

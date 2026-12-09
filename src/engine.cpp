@@ -1607,9 +1607,15 @@ static b32 planning(Session *s)
 // Whether the session is in Bypass mode: the nearest of it and its
 // ancestors in memory that is not in Build, as it is now, so that a
 // subagent follows its parent's changes, even while idle. One in Plan
-// mode (a subagent of a planning parent) never bypasses.
+// mode (a subagent of a planning parent) never bypasses, and no session
+// bypasses while the engine's wallet lock holds (parnote_lock_eval,
+// Razzer R2 S6): whatever mode a session was set or restored to, its
+// asks and its shell's sandbox are Build's while walletd is there.
 static b32 bypassing(Session *s)
 {
+    if (s && s->e && s->e->parnote_wallet_active) {
+        return 0;
+    }
     for (i32 n = 0; s && n<=TASK_DEPTH; s = s->parent, n++) {
         if (s->mode != MODE_BUILD) {
             return s->mode == MODE_BYPASS;
@@ -7699,8 +7705,21 @@ static i32 sandboxbackend(Engine *e)
 // which no guard sees inside a program. Without one (Windows has none,
 // os_sandboxprobe; [sandbox] mode = off; a Linux with neither bwrap nor
 // Landlock) Bypass fails closed: the session stays in Build, asking.
+static b32 parnote_lock_eval(Engine *e, Arena scratch);
+
+// Why Bypass may not be entered now, or null. Never while the engine's
+// wallet lock holds (Razzer R2 S6): a Parnote wallet or maker session is
+// open, PARNOTE_WALLET_ACTIVE=1, or walletd's socket or pipe is there.
+// Bypass widens what the shell's programs may write, and the Tier-3
+// walletd roots must stay out of reach on every platform while walletd
+// runs, whatever each backend can express.
 static Str bypassrefusal(Engine *e, Arena *a)
 {
+    if (parnote_lock_eval(e, *a)) {
+        return "Bypass mode is off while a Parnote wallet or maker session is active "
+               "(walletd is running or its socket is there), so the agent keeps asking "
+               "and its programs stay confined.";
+    }
     if (sandboxbackend(e) != SANDBOX_OFF) {
         return {};
     }
@@ -8199,6 +8218,7 @@ static Str shellguardfile(Session *s, Arena *a)
     Arena     t    = *a;  // scratch, past what is returned
     BashGuard bg   = {};
     bg.g    = s->guard;
+    parnote_lock_eval(e, t);  // walletd there now: no Bypass for this run
     bg.mode = planning(s) ? BASHG_PLAN : bypassing(s) ? BASHG_BYPASS : BASHG_BUILD;
     if (e->statedir.len) {
         bg.statelex  = normpath(&t, s->guard.cwd, e->statedir, win);
@@ -9563,6 +9583,10 @@ static b32 parnote_sock_present(Engine *e, Arena scratch)
 // Studio's walletd connection is down or backing off, and in a headless
 // engine no Studio talks to at all: whenever walletd is there, the
 // desktop tool is not.
+//
+// While it holds, no session is in Bypass (Razzer R2 S6): one there is
+// put back in Build at once, so its mode shows what bypassing() already
+// enforces, and the agent hears of it at its next request.
 static b32 parnote_lock_eval(Engine *e, Arena scratch)
 {
     if (!e) {
@@ -9570,6 +9594,11 @@ static b32 parnote_lock_eval(Engine *e, Arena scratch)
     }
     e->parnote_wallet_active = e->parnote_wallet_env || e->parnote_wallet_session ||
                                parnote_sock_present(e, scratch);
+    for (Session *s = e->sessions; e->parnote_wallet_active && s; s = s->next) {
+        if (s->mode == MODE_BYPASS) {
+            setmode(s, scratch, MODE_BUILD, "wallet");
+        }
+    }
     return e->parnote_wallet_active;
 }
 

@@ -9777,6 +9777,9 @@ static Str modewhy(Gui *g, GuiSession *s, Str mode)
     Str   why = sesswhy(g, s, cap, 0, !sessremote(s));
     if (why.len || !v) {
         return why;
+    } else if (mode=="bypass" && g->parnote.locksent) {
+        // The engine refuses it too (bypassrefusal, Razzer R2 S6)
+        return "Bypass is off while a Parnote wallet or maker session is active";
     } else if (mode=="plan" && !v->plan && (why = noplanwhy(s)).len) {
         return why;
     }

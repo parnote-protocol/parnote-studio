@@ -747,6 +747,22 @@ static void testlog(Selftest *t, Arena scratch, Str dir)
 }
 
 
+// The test-only environment (testenv, Razzer R2 S1): ignored whole by a
+// Release build, so PROSPERO_TEST_BUILTIN_URL and the like can never
+// point it at another model; read by a debug build. PATH, set for any
+// process, stands in for them: every name passes the same gate.
+static void testtestenv(Selftest *t, Arena scratch)
+{
+    Str real = os_getenv(t->os, &scratch, "PATH");
+    Str seen = testenv(t->os, &scratch, "PATH");
+    if (PROSPERO_TESTENV) {
+        check(t, seen == real, "test-only environment read (debug build)");
+    } else {
+        check(t, !seen.data && real.len>0, "test-only environment ignored (release build)");
+    }
+}
+
+
 // Reserved memory
 
 static void testarena(Selftest *t, Arena scratch)
@@ -865,6 +881,7 @@ static i32 selftest(Os *os, Arena *perm, Arena scratch)
           "temporary directory removed");
 
     testarena(&t, scratch);
+    testtestenv(&t, scratch);
 
     Buf b(&scratch, 128);
     print(&b, (i64)t.checks);

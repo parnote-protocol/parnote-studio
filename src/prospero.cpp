@@ -969,6 +969,30 @@ static u32     os_guilimits(Os *);
 #include "remote.cpp"
 #include "container.cpp"
 #include "hostlink.cpp"
+// The environment's test-only overrides (PROSPERO_TEST_BUILTIN_URL,
+// _SHA256, _SIZE, PROSPERO_TEST_BUILTIN, PROSPERO_BUILTIN_MODEL), read
+// only in the tests' platform and in debug builds (Razzer R2 S1): a
+// Release binary ignores every one of them, whatever the environment
+// says, so tampering with it never points the GUI at another model file
+// than the pinned one. The selftest checks the gate in the binary itself.
+#if defined(PROSPERO_TEST_PLATFORM) || !defined(NDEBUG)
+#  define PROSPERO_TESTENV 1
+#else
+#  define PROSPERO_TESTENV 0
+#endif
+
+static Str testenv(Os *os, Arena *a, Str name)
+{
+#if PROSPERO_TESTENV
+    return os_getenv(os, a, name);
+#else
+    (void)os;
+    (void)a;
+    (void)name;
+    return {};
+#endif
+}
+
 #include "selftest.cpp"
 #include "selftest_io.cpp"
 #include "eval.cpp"  // after selftest.cpp: tempdir, removeall

@@ -484,7 +484,11 @@ holes and git's control files inside writable folders fall to bash
 (builtin)'s checks, sockets stay reachable by path, the names inside
 hidden folders show, files made during a run right beside Prospero's
 state or a key file read denied until the next run, and in Bypass
-only reads are held; before ABI 3 (kernel 6.2) `truncate` by path is
+only reads and Parnote's walletd roots (`~/.config/parnote`,
+`~/.local/share/parnote`, a walletd `--data-dir`) are held: nothing at
+or below them is written, made, removed or renamed, as under macOS's
+Seatbelt, and no entry can be made, removed or renamed directly in a
+folder above them (`~`, `~/.config`, `~/.local/share`); before ABI 3 (kernel 6.2) `truncate` by path is
 not held, and past 4096 rules a run is refused. Install bubblewrap
 where you can. Both set no_new_privs, so setuid programs
 fail; `dbus` lets programs reach the session bus, and with it

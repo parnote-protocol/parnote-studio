@@ -1263,6 +1263,172 @@ static void test_parnote(Test *t)
                istr(&ea, find(bypassrefusal(e, &ea), "[sandbox] mode = off") >= 0), "1");
     }
 
+    // 3r. Razzer R2 S6 (mode gating): Bypass is refused while the engine's
+    // wallet lock holds (Studio's wallet.lock, walletd's socket on disk,
+    // PARNOTE_WALLET_ACTIVE=1), on every platform; a session already in
+    // Bypass is put back in Build the moment it engages; and a mode left
+    // as Bypass (restored from a session's log) never bypasses meanwhile
+    {
+        Arena  ea = t->perm;
+        CfgEnv v  = newcfgenv(&ea);
+        os_write(v.os, ea, "/r/h.ini", "\n");
+        os_mkdirs(v.os, ea, "/s");
+        os_mkdirs(v.os, ea, "/s/run");
+        Engine *e = alloc<Engine>(&ea);
+        e->os  = v.os;
+        e->cfg = newconfig(v.os, &ea, v.scratch, "/r/h.ini", 0);
+        e->ini = e->cfg->ini;
+        e->out = newmailbox(&ea, 1<<18, 0, 0);
+        e->sbprobed = 1;
+        e->sbprobe  = {};
+        e->sbprobe.backend = SANDBOX_LANDLOCK;  // a sandbox there: only the lock refuses
+        Session *s = alloc<Session>(&ea);
+        s->e    = e;
+        s->perm = carve(&ea, 1<<18);
+        s->sid  = "s6";
+        s->dir  = "/s";
+        s->cwd  = "/s";
+        s->log  = logopen(v.os, &ea, v.scratch, "/s/events.jsonl", "s6", 1<<20);
+        e->sessions = s;
+        auto replies = [&]() {
+            Mail m   = mailtake(e->out);
+            Str  out = {};
+            for (Record r = mailnext(&m); r.ok; r = mailnext(&m)) {
+                out = concat(&ea, out, r.data);
+            }
+            return out;
+        };
+        expect(t, "parnote.s6.nolock", istr(&ea, bypassrefusal(e, &ea).len), "0");
+        cmdmode(e, s, v.scratch, 1, jsonparse(&ea, "{\"mode\":\"bypass\"}").root);
+        expect(t, "parnote.s6.nolock.mode", modenames[s->mode], "bypass");
+        expect(t, "parnote.s6.nolock.bypassing", istr(&ea, bypassing(s)), "1");
+        // walletd's session opens: Bypass ends at once, shown as Build
+        command(e, v.scratch, "{\"cmd\":\"wallet.lock\",\"id\":2,\"active\":true}");
+        expect(t, "parnote.s6.lock.demoted", modenames[s->mode], "default");
+        expect(t, "parnote.s6.lock.bypassing", istr(&ea, bypassing(s)), "0");
+        expect(t, "parnote.s6.lock.told",
+               istr(&ea, find(replies(), "\"by\":\"wallet\"") >= 0), "1");
+        // ... and cannot be entered while it holds
+        cmdmode(e, s, v.scratch, 3, jsonparse(&ea, "{\"mode\":\"bypass\"}").root);
+        expect(t, "parnote.s6.lock.refused", modenames[s->mode], "default");
+        Str out = replies();
+        expect(t, "parnote.s6.lock.reply",
+               istr(&ea, find(out, "\"ok\":0") >= 0 &&
+                         find(out, "Parnote wallet or maker session is active") >= 0), "1");
+        // A mode restored as Bypass never bypasses while the lock holds
+        s->mode = MODE_BYPASS;
+        expect(t, "parnote.s6.lock.restored", istr(&ea, bypassing(s)), "0");
+        s->mode = MODE_BUILD;
+        // The session ends: Bypass may be chosen again
+        command(e, v.scratch, "{\"cmd\":\"wallet.lock\",\"id\":4,\"active\":false}");
+        expect(t, "parnote.s6.unlock", istr(&ea, bypassrefusal(e, &ea).len), "0");
+        // walletd's socket on disk, with no Studio at all: refused, failing closed
+        e->parnote_socks = push(&ea, e->parnote_socks, Str("/s/run/walletd.sock"));
+        os_write(v.os, ea, "/s/run/walletd.sock", "");
+        expect(t, "parnote.s6.socket",
+               istr(&ea, find(bypassrefusal(e, &ea), "Parnote wallet") >= 0), "1");
+        e->parnote_socks = {};
+        e->parnote_wallet_active = 0;
+        expect(t, "parnote.s6.socket.gone", istr(&ea, bypassrefusal(e, &ea).len), "0");
+        // PARNOTE_WALLET_ACTIVE=1, for good
+        e->parnote_wallet_env = 1;
+        expect(t, "parnote.s6.env",
+               istr(&ea, find(bypassrefusal(e, &ea), "Parnote wallet") >= 0), "1");
+        replies();
+    }
+
+    // 3s. Razzer R2 S6 (Landlock parity): in Bypass, Linux Landlock still
+    // handles writes and holds Parnote's Tier-3 walletd roots, as macOS
+    // Seatbelt's Bypass does: no program writes, makes, removes or renames
+    // at or below ~/.config/parnote, ~/.local/share/parnote or a walletd
+    // --data-dir, nor makes a missing root; everywhere else stays writable
+    {
+        Os *os = newos(a, 1 << 16);
+        Str dirs[] = {"/home", "/home/u", "/home/u/proj", "/home/u/.config",
+                      "/home/u/.config/parnote", "/home/u/.config/other", "/home/u/.local",
+                      "/home/u/.local/share", "/home/u/.local/share/parnote",
+                      "/home/u/.local/share/parnote/walletd", "/wd", "/wd/pn", "/tmp", "/usr",
+                      "/usr/bin"};
+        for (iz i = 0; i < countof(dirs); i++) {
+            os_mkdirs(os, *a, dirs[i]);
+        }
+        Str files[] = {"/home/u/.config/parnote/studio.json",
+                       "/home/u/.local/share/parnote/walletd/keystore.json",
+                       "/wd/pn/walletd.json", "/home/u/.config/other/settings.ini",
+                       "/home/u/notes.txt", "/home/u/proj/a.c", "/wd/other.txt", "/tmp/x",
+                       "/usr/bin/sh"};
+        for (iz i = 0; i < countof(files); i++) {
+            os_write(os, *a, files[i], "x");
+        }
+        addenv(os, a, "PARNOTE_WALLETD_DATA_DIR=/wd/pn");
+        Guard g = newguard(os, a, "/home/u/proj", "/home/u", {}, "", 0);
+        BashGuard bg = {};
+        bg.g       = g;
+        bg.sandbox = SANDBOX_LANDLOCK;
+        bg.peers   = "/tmp/p";
+        bg.mode    = BASHG_BYPASS;
+        SandboxPlan     p  = sandboxplan(a, &bg, 0);
+        SandboxLandlock ll = sandboxlandlock(a, os, &p, 8);
+        expect(t, "parnote.s6.landlock.err", ll.err, "");
+        expect(t, "parnote.s6.landlock.handled",
+               istr(a, (ll.handled & (LL_WRITE_FILE|LL_MAKE_REG|LL_REMOVE_FILE)) ==
+                       (LL_WRITE_FILE|LL_MAKE_REG|LL_REMOVE_FILE)), "1");
+        auto rights = [&](Str q, b32 file) {
+            u64 r = 0;
+            for (iz i = 0; i < ll.rules.len; i++) {
+                if (within(ll.rules[i].path, q, 0)) {
+                    u64 acc = ll.rules[i].access;
+                    if (ll.rules[i].path == q && file) {
+                        acc &= LL_FILE;
+                    }
+                    r |= acc;
+                }
+            }
+            return r | ~ll.handled;  // what it handles not, it allows
+        };
+        Str held[] = {"/home/u/.config/parnote/studio.json",
+                      "/home/u/.local/share/parnote/walletd/keystore.json", "/wd/pn/walletd.json"};
+        for (iz i = 0; i < countof(held); i++) {
+            expect(t, concat(a, "parnote.s6.landlock.write.", held[i]),
+                   istr(a, !!(rights(held[i], 1) & LL_WRITE_FILE)), "0");
+            expect(t, concat(a, "parnote.s6.landlock.read.", held[i]),
+                   istr(a, !!(rights(held[i], 1) & LL_READ_FILE)), "0");
+        }
+        // Nothing made, removed or renamed in a root or below it ...
+        Str roots[] = {"/home/u/.config/parnote", "/home/u/.local/share/parnote",
+                       "/home/u/.local/share/parnote/walletd", "/wd/pn"};
+        for (iz i = 0; i < countof(roots); i++) {
+            expect(t, concat(a, "parnote.s6.landlock.in.", roots[i]),
+                   istr(a, !!(rights(roots[i], 0) & (LL_MAKE|LL_REMOVE_FILE|LL_REMOVE_DIR))), "0");
+        }
+        // ... nor the root itself removed, renamed away or made again
+        Str above[] = {"/home/u/.config", "/home/u/.local/share", "/wd"};
+        for (iz i = 0; i < countof(above); i++) {
+            expect(t, concat(a, "parnote.s6.landlock.above.", above[i]),
+                   istr(a, !!(rights(above[i], 0) & (LL_MAKE_DIR|LL_REMOVE_DIR))), "0");
+        }
+        // Everywhere else, Bypass writes as before
+        Str open_[] = {"/home/u/.config/other/settings.ini", "/home/u/notes.txt", "/home/u/proj/a.c",
+                       "/wd/other.txt", "/tmp/x", "/usr/bin/sh"};
+        for (iz i = 0; i < countof(open_); i++) {
+            expect(t, concat(a, "parnote.s6.landlock.open.", open_[i]),
+                   istr(a, !!(rights(open_[i], 1) & LL_WRITE_FILE)), "1");
+        }
+        Str makes[] = {"/home/u/proj", "/home/u/.config/other", "/tmp"};
+        for (iz i = 0; i < countof(makes); i++) {
+            expect(t, concat(a, "parnote.s6.landlock.makes.", makes[i]),
+                   istr(a, !!(rights(makes[i], 0) & LL_MAKE_REG)), "1");
+        }
+        // The parity reference: Seatbelt's Bypass keeps the same write denies
+        bg.sandbox = SANDBOX_SEATBELT;
+        SandboxPlan sp  = sandboxplan(a, &bg, 0);
+        Str         err = {};
+        Str         sb  = sandboxsbpl(a, &sp, {}, &err);
+        expect(t, "parnote.s6.seatbelt.write",
+               istr(a, sbhas(sb, "(deny file-write* file-link (subpath \"/home/u/.config/parnote\")") &&
+                       sbhas(sb, "(deny file-write* file-link (subpath \"/wd/pn\")")), "1");
+    }
+
     // 3g. M3: on Windows the engine's wallet lock watches walletd's named
     // pipe the way it watches the socket: held while the pipe exists, and
     // held when its name is unknown (no user SID); Studio's own check too

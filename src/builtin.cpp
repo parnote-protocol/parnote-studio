@@ -632,10 +632,10 @@ static Builtin *blget(Gui *g, Arena t)
     if (!b->out || !os_eventinit(&b->ready) || !os_eventinit(&b->nap)) {
         return 0;
     }
-    Str   env = os_getenv(g->os, &t, "PROSPERO_BUILTIN_MODEL");
+    Str   env = testenv(g->os, &t, "PROSPERO_BUILTIN_MODEL");
     b->path   = env.len ? clone(&g->perm, env) :
                 concat(&g->perm, concat(&t, g->statedir, "/models/"), blfile);
-    b->fake   = os_getenv(g->os, &t, "PROSPERO_TEST_BUILTIN") == "fake";
+    b->fake   = testenv(g->os, &t, "PROSPERO_TEST_BUILTIN") == "fake";
     g->bl     = b;
     return b;
 }
@@ -1011,7 +1011,11 @@ static void blgone(Gui *g)
 // (Hugging Face's go to its CDN), never from https to http, at most 5.
 //
 // The URL, size and hash can be another's for tests:
-// PROSPERO_TEST_BUILTIN_URL, _SIZE and _SHA256.
+// PROSPERO_TEST_BUILTIN_URL, _SIZE and _SHA256, read through testenv, so
+// only by the tests' platform and debug builds; a Release binary always
+// fetches and checks the pinned file (Razzer R2 S1). So does the model
+// path (PROSPERO_BUILTIN_MODEL) and the canned answers
+// (PROSPERO_TEST_BUILTIN=fake).
 
 // One constant, so that a move of the repository is a one-line edit.
 // It names an exact 40-character commit revision, not a branch, so the
@@ -1373,7 +1377,7 @@ static i32 blfetchstate(Builtin *b)
 // The test's stand-ins for the pinned file, if any.
 static i64 bltestsize(Gui *g, Arena a)
 {
-    Int n = parseint(os_getenv(g->os, &a, "PROSPERO_TEST_BUILTIN_SIZE"));
+    Int n = parseint(testenv(g->os, &a, "PROSPERO_TEST_BUILTIN_SIZE"));
     return n.ok && n.val>0 ? n.val : BL_SIZE;
 }
 
@@ -1390,8 +1394,8 @@ static void bldownload(Gui *g, Arena a)
         d->out = b->out;
         d->mb  = newmailbox(&g->perm, (iz)1<<20, 0, 0);
         os_lockinit(&d->lock);
-        Str url  = os_getenv(g->os, &a, "PROSPERO_TEST_BUILTIN_URL");
-        Str sha  = os_getenv(g->os, &a, "PROSPERO_TEST_BUILTIN_SHA256");
+        Str url  = testenv(g->os, &a, "PROSPERO_TEST_BUILTIN_URL");
+        Str sha  = testenv(g->os, &a, "PROSPERO_TEST_BUILTIN_SHA256");
         d->url   = url.len ? clone(&g->perm, url) : blurl;
         d->sha   = sha.len ? clone(&g->perm, sha) : blsha;
         d->size  = bltestsize(g, a);

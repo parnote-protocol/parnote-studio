@@ -45,6 +45,8 @@ struct SandboxRule {
     b32 fold;   // also deny the last name in any case (APFS ignores it)
     b32 weak;   // a deny Landlock leaves to the hook, inside writable
                 //   folders: git's, holes, the user's, peers, sockets
+    b32 wallet; // a Parnote Tier-3 walletd root, whose write deny Landlock
+                //   holds in Bypass too (sandboxlandlock)
 };
 
 struct SandboxPlan {
@@ -115,7 +117,7 @@ struct SandboxBuild {
 };
 
 static void sbrule(SandboxBuild *b, Str path, b32 tree, i32 act, i32 tier, b32 fold = 0,
-                   b32 weak = 0)
+                   b32 weak = 0, b32 wallet = 0)
 {
     if (!path.len || path[0]!='/' || cut(path, 0).ok) {
         return;  // never a rule on nothing, nor on a relative path
@@ -126,16 +128,19 @@ static void sbrule(SandboxBuild *b, Str path, b32 tree, i32 act, i32 tier, b32 f
     r.act  = act;
     r.tier = tier;
     r.fold = fold;
-    r.weak = weak;
-    b->rs  = push(b->a, b->rs, r);
+    r.weak   = weak;
+    r.wallet = wallet;
+    b->rs    = push(b->a, b->rs, r);
 }
 
 // Whether every path rule q matches, rule p matches too. Matching by
 // fold widens a rule's set, so q may fold, but never p; and Landlock
-// drops weak rules, so only a weak one may cover a weak one.
+// drops weak rules, so only a weak one may cover a weak one. Landlock's
+// Bypass keeps the Parnote roots' rules alone, so only one of those may
+// stand for one of those.
 static b32 sbcovers(SandboxRule *q, SandboxRule *p, b32 win)
 {
-    if (p->fold || (q->weak && !p->weak)) {
+    if (p->fold || (q->weak && !p->weak) || (p->wallet && !q->wallet)) {
         return 0;  // nor may a weak rule stand for one Landlock keeps
     } else if (q->tree) {
         return within(q->path, p->path, win);
@@ -375,17 +380,17 @@ static SandboxPlan sandboxplan(Arena *a, BashGuard *bg, i32 platform)
         }
         for (iz k = 0; k < countof(parnote_homeroots); k++) {
             Str root = join(a, homes[i], parnote_homeroots[k]);
-            sbrule(&w, root, 1, SBR_DENY, 3, t3fold);
+            sbrule(&w, root, 1, SBR_DENY, 3, t3fold, 0, 1);
             sbrule(&r, root, 1, SBR_DENY, 3, t3fold);
         }
         for (iz k = 0; win && k < countof(parnote_winroots); k++) {
             Str root = join(a, homes[i], parnote_winroots[k]);
-            sbrule(&w, root, 1, SBR_DENY, 3, t3fold);
+            sbrule(&w, root, 1, SBR_DENY, 3, t3fold, 0, 1);
             sbrule(&r, root, 1, SBR_DENY, 3, t3fold);
         }
     }
     for (iz i = 0; i < bg->g.walletd.len; i++) {
-        sbrule(&w, bg->g.walletd[i], 1, SBR_DENY, 3, t3fold);
+        sbrule(&w, bg->g.walletd[i], 1, SBR_DENY, 3, t3fold, 0, 1);
         sbrule(&r, bg->g.walletd[i], 1, SBR_DENY, 3, t3fold);
     }
     for (iz i = 0; i < bg->sockets.len; i++) {
@@ -594,7 +599,7 @@ static Str sandboxsbpl(Arena *a, SandboxPlan *p, Slice<Str> firmlinks, Str *err)
     print(&b, "(version 1)\n(allow default)\n");
     b32 ok = sbrules(&b, *a, p->writes, sbwrites, bypass, firmlinks);
     for (iz i = 0; ok && i < p->pins.len; i++) {
-        SandboxRule r = {p->pins[i], 0, SBR_DENY, 0, 0, 0};
+        SandboxRule r = {p->pins[i], 0, SBR_DENY, 0, 0, 0, 0};
         print(&b, "(deny file-write-unlink");
         ok = sbfilter(&b, *a, &r, firmlinks);
         print(&b, ")\n");
@@ -1110,8 +1115,21 @@ static void sbllwalk(SbLLWalk *w, Str dir, i32 state, i32 depth)
 
 // The rules for Landlock at abi (2 or later), for in place: reads around
 // what is hidden, writes around the state and Prospero's configuration,
-// the weak denies left to the hook (gaps). In Bypass it handles reads
-// alone, and so the state can be moved.
+// the weak denies left to the hook (gaps).
+//
+// In Bypass it writes around Parnote's Tier-3 walletd roots alone
+// (Razzer R2 S6), as Seatbelt's Bypass keeps their write denies:
+// ~/.config/parnote, ~/.local/share/parnote (and the macOS and Windows
+// roots) as given and as real paths, and each walletd --data-dir. All
+// else stays writable as before, the state included, so it can be moved.
+// Landlock grants and never denies, so the folders above a root (/,
+// /home, ~, ~/.config, ~/.local/share) are taken apart: every entry they
+// hold as the run starts is writable, whole, but a program cannot make,
+// remove or rename an entry directly in one of those folders; inside any
+// entry it can. The guarantee: no program of a Bypass run under Landlock
+// can write, make, remove or rename anything at or below a Tier-3 root,
+// nor make the root when it is missing. Bypass itself is refused while a
+// wallet session is active (the engine's bypassrefusal).
 static SandboxLandlock sandboxlandlock(Arena *a, Os *os, SandboxPlan *p, i32 abi)
 {
     SandboxLandlock ll = {};
@@ -1122,7 +1140,7 @@ static SandboxLandlock sandboxlandlock(Arena *a, Os *os, SandboxPlan *p, i32 abi
     b32 bypass = p->mode == BASHG_BYPASS;
     u64 writes = LL_WRITE_FILE | LL_REMOVE_DIR | LL_REMOVE_FILE | LL_MAKE |
                  (abi>=3 ? (u64)LL_TRUNCATE : 0);
-    ll.handled = LL_READ | LL_REFER | (bypass ? 0 : writes);
+    ll.handled = LL_READ | LL_REFER | writes;
     ll.scoped  = abi>=6 ? (u64)LL_SCOPE_ABSTRACT : 0;
     ll.rules   = push(a, ll.rules, SandboxLLRule{"/", LL_REFER});
 
@@ -1143,12 +1161,21 @@ static SandboxLandlock sandboxlandlock(Arena *a, Os *os, SandboxPlan *p, i32 abi
         }
     }
 
+    // Bypass's writes: everywhere but the Parnote roots
+    SandboxPlan wp = *p;
+    if (bypass) {
+        wp.writes = {};
+        for (iz i = 0; i < p->writes.len; i++) {
+            SandboxRule *r = &p->writes[i];
+            if (r->tier==0 || (r->wallet && r->act==SBR_DENY)) {
+                wp.writes = push(a, wp.writes, *r);
+            }
+        }
+    }
+
     for (i32 pass = 0; pass < 2 && !ll.err.len; pass++) {
         b32 write = pass == 1;
-        if (write && bypass) {
-            break;
-        }
-        SandboxPlan *pp = write ? p : &rp;
+        SandboxPlan *pp = write ? &wp : &rp;
         SbLLWalk w = {};
         w.a  = a;
         w.os = os;

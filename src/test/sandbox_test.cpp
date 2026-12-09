@@ -472,6 +472,14 @@ static void test_sandbox(Test *t)
             }
             return r | ~ll.handled;  // what it handles not, it allows
         };
+        // At or below a Parnote Tier-3 root, which Bypass holds too
+        auto t3 = [&](Str q) {
+            b32 in = 0;
+            for (iz i = 0; i < p.writes.len; i++) {
+                in |= p.writes[i].wallet && within(p.writes[i].path, q, 0);
+            }
+            return in;
+        };
         Str lbad = {};
         for (VFile *f = os->files; f && !lbad.len; f = f->next) {
             Str q = f->path;
@@ -483,7 +491,8 @@ static void test_sandbox(Test *t)
             if (f->isdir) {
                 // Never more than the plan: making a file where it has
                 // programs write not (the walk gives less, around denies)
-                if (m!=2 && (r & LL_MAKE_REG) && sbmstate(&p, *a, q, 1, 0)!=SBM_RW) {
+                b32 nomake = m==2 ? t3(q) : sbmstate(&p, *a, q, 1, 0)!=SBM_RW;
+                if ((r & LL_MAKE_REG) && nomake) {
                     lbad = concat(a, "makes in ", q);
                 }
                 continue;
@@ -497,9 +506,12 @@ static void test_sandbox(Test *t)
             }
             b32 wantr = sbmstate(&p, *a, q, 0) != SBM_HIDE;
             b32 wantw = sbmstate(&p, *a, q, 0, 0) == SBM_RW;
+            if (m == 2) {
+                wantw = !t3(q);  // Bypass: writes all but the Parnote roots (R2 S6)
+            }
             if (!!(r & LL_READ_FILE) != wantr) {
                 lbad = concat(a, "reads ", q);
-            } else if (m!=2 && !!(r & LL_WRITE_FILE) != wantw) {  // Bypass: reads alone
+            } else if (!!(r & LL_WRITE_FILE) != wantw) {
                 lbad = concat(a, "writes ", q);
             }
         }

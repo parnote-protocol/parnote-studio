@@ -436,7 +436,10 @@ programs too. Only the agent's own asks about plan mode and its
 questions remain, and
 writes under the state directory (but the plan file) are refused, as
 are paths that name nothing. Only you turn it on, from the list, never
-a new session, the agent or the configuration. It stays through
+a new session, the agent or the configuration, and never while a
+Parnote wallet or maker session is active (walletd running, or its
+socket there): Bypass is refused then, and a session already in it
+goes back to Build the moment walletd's session opens. It stays through
 reopening and restarts, subagents follow it, and asks waiting when it
 is picked are allowed; a fork or an import starts in Build, and an
 approved plan always goes to Build. The agent cannot ask to plan in
