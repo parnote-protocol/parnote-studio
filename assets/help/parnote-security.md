@@ -27,6 +27,13 @@ the standard system runtime directories, and nothing else. Writes are
 limited the same way. [Permissions](help:permissions) explains the
 modes and how to grant more.
 
+Bypass mode asks about nothing, so only this sandbox keeps a program the
+agent starts out of walletd's files. Where there is no OS sandbox,
+Bypass is refused and the session stays in Build mode, asking: always on
+Windows, which has no sandbox for the agent's shell, and wherever
+`[sandbox] mode = off` is set or the system offers neither bwrap nor
+Landlock.
+
 ## The desktop tool lockout
 
 The desktop tool, which lets an agent see the screen and drive the mouse
@@ -62,7 +69,25 @@ as its real path, and against the real paths of `~/.config/parnote` and
 `~/.local/share/parnote` themselves, so neither a symlinked `$HOME`, a
 symlinked Parnote folder, a link into a denied folder nor a relative path
 reaches them; a path beneath an existing ancestor that cannot be resolved
-(a symlink loop, say) is denied, however deep.
+(a symlink loop, say) is denied, however deep. macOS's
+`~/Library/Application Support/parnote` and, on Windows,
+`%LOCALAPPDATA%\parnote` and `%APPDATA%\parnote` are denied the same way.
+
+No mode, grant or answer opens a Tier-3 path: the call is refused at
+once and never put to you as a question, Bypass included. Names and
+folders match in any case on every platform, as macOS's file systems
+ignore case, and the macOS sandbox matches them in any case too. A
+command given a folder that holds a Tier-3 folder, such as the home
+folder or `%USERPROFILE%`, is refused as well.
+
+On Windows the file tools also refuse, the same way, any device
+path (`\\.\`, `\\?\` other than a drive's), alternate data stream
+(`keystore.json::$DATA`) and network path, whether given so or reached
+through a link: a UNC loopback such as `\\localhost\C$\` or
+`\\127.0.0.1\C$\` names local files by another name, and a working
+directory on a mapped network drive is a network path too. A WSL path
+onto a drive (`\\wsl$\<distro>\mnt\c\...`) is judged as that drive's
+path.
 
 ## walletd and Tor
 
@@ -70,8 +95,10 @@ Signing stays out of this process:
 
 - **`parnote-walletd`:** a separate Rust process holds the keys and signs.
   Parnote Studio talks to it over a local socket both sides check by peer
-  credentials (`SO_PEERCRED` on Linux, `getpeereid` on macOS; the
-  Windows named pipe with its strict DACL comes with the Windows walletd).
+  credentials (`SO_PEERCRED` on Linux, `getpeereid` on macOS). On
+  Windows, walletd's named pipe admits this user alone (its DACL), and
+  Studio opens it only when the pipe's owner and the user of the process
+  serving it (`GetNamedPipeServerProcessId`) are both this user.
   The socket has no confirm method: every spend needs the out-of-band
   confirmation in walletd's own confirmer, which the agent cannot answer,
   and Studio checks each summary's digest and code before showing it.

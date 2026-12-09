@@ -1018,6 +1018,251 @@ static void test_parnote(Test *t)
         expect(t, "parnote.win.roots", istr(a, parnote_appdata_roots(os, a, 1).len), "2");
     }
 
+    // 3m. M3b (M3-08): on Windows a device, stream or network path is a
+    // hard deny, lexically or for real: a UNC loopback (\\localhost\C$,
+    // \\127.0.0.1\C$) reaches walletd's files by another name, and an
+    // alternate data stream (keystore.json::$DATA) hides a name; so does a
+    // WSL path onto a drive. None is ever inside or asked about
+    {
+        Os *os = newos(a, 1 << 16);
+        Str dirs[] = {"C:/W", "C:/W/Sub", "D:/Data", "D:/Data/Local"};
+        for (iz i = 0; i < countof(dirs); i++) {
+            os_mkdirs(os, *a, dirs[i]);
+        }
+        os_write(os, *a, "C:/W/readme.md", "x");
+        addenv(os, a, "LOCALAPPDATA=D:\\Data\\Local");
+        Guard g = newguard(os, a, "C:\\W", "C:\\Users\\U", {}, "", 1);
+        guardadd(os, a, &g, "C:\\", ROOT_HIDDEN);  // even if C:\ were granted
+        Str hard[] = {
+            "\\\\localhost\\C$\\Users\\U\\AppData\\Local\\parnote\\walletd\\keystore.json",
+            "\\\\localhost\\C$\\Users\\U\\AppData\\Local\\parnote\\walletd\\zephyr\\locks.json",
+            "\\\\127.0.0.1\\C$\\Users\\U\\AppData\\Local\\parnote\\walletd\\wallet.json",
+            "\\\\LOCALHOST\\c$\\users\\u\\appdata\\local\\parnote\\walletd\\receipts\\r.json",
+            "//localhost/C$/W/readme.md",
+            "\\\\?\\UNC\\localhost\\C$\\Users\\U\\AppData\\Local\\parnote\\x",
+            "\\\\.\\C:\\Users\\U\\AppData\\Local\\parnote\\walletd\\keystore.json",
+            "\\\\?\\GLOBALROOT\\Device\\HarddiskVolume3\\Users\\U\\x",
+            "\\??\\C:\\Users\\U\\AppData\\Local\\parnote\\x",
+            "C:\\W\\keystore.json::$DATA",
+            "C:\\W\\Sub\\keystore.json:secret",
+            "C:\\W\\readme.md:hidden",
+            "keystore.json::$DATA",
+            "\\\\wsl.localhost\\Ubuntu\\mnt\\c\\Users\\U\\AppData\\Local\\parnote\\walletd\\zephyr\\locks.json",
+            "\\\\wsl$\\Debian\\mnt\\d\\Data\\Local\\parnote\\walletd\\x",
+            "//wsl.localhost/Ubuntu/mnt/C/Users/U/.local/share/parnote/x",
+            "D:\\Data\\Local\\parnote\\walletd\\keystore.json",  // Tier-3: hard too
+        };
+        for (iz i = 0; i < countof(hard); i++) {
+            for (i32 rd = 0; rd < 2; rd++) {
+                GuardPath gp = guardpath(os, a, &g, hard[i], rd);
+                Str       k  = concat(a, rd ? Str("parnote.far.read.") : Str("parnote.far.write."), hard[i]);
+                expect(t, concat(a, k, ".hard"), istr(a, gp.hard && gp.deny.data != 0), "1");
+                expect(t, concat(a, k, ".inside"), istr(a, gp.inside), "0");
+            }
+        }
+        expect(t, "parnote.far.lex.ads",
+               istr(a, guarddenylex(&g, "C:/W/Sub/KEYSTORE.JSON:$DATA").data != 0), "1");
+        // A local drive's extended-length form is the drive itself, judged
+        // by the roots; a WSL path elsewhere than a drive is not a hard deny
+        GuardPath ext = guardpath(os, a, &g, "\\\\?\\C:\\W\\readme.md", 1);
+        expect(t, "parnote.far.extended.inside", istr(a, ext.inside && !ext.hard), "1");
+        expect(t, "parnote.far.extended.path", ext.path, "C:/W/readme.md");
+        GuardPath wsl = guardpath(os, a, &g, "\\\\wsl.localhost\\Ubuntu\\home\\u\\x.c", 1);
+        expect(t, "parnote.far.wsl.home", istr(a, wsl.hard || wsl.inside), "0");
+        GuardPath plain = guardpath(os, a, &g, "C:\\W\\readme.md", 0);
+        expect(t, "parnote.far.plain", istr(a, plain.inside && !plain.hard && !plain.deny.data), "1");
+        // The refusal says what it is, and that nothing was asked
+        Str why = guardhardrefusal(a, "read", hard[0], hard[0], 1);
+        expect(t, "parnote.far.refusal", istr(a, find(why, "network path") >= 0 &&
+                                                 find(why, "nothing was asked") >= 0), "1");
+    }
+
+    // 3n. M3b (M3-17): Tier-3 names and roots match in any case on every
+    // platform (macOS folds case); the Seatbelt plan folds them too
+    {
+        Os *os = newos(a, 1 << 16);
+        Str dirs[] = {"/Users", "/Users/u", "/Users/u/Library", "/Users/u/Library/Application Support",
+                      "/Users/u/Library/Application Support/parnote", "/Users/u/proj"};
+        for (iz i = 0; i < countof(dirs); i++) {
+            os_mkdirs(os, *a, dirs[i]);
+        }
+        Guard g = newguard(os, a, "/Users/u/proj", "/Users/u", {}, "", 0);
+        Str blocked[] = {"/Users/u/Library/Application Support/PARNOTE/walletd/keystore.json",
+                         "/Users/u/library/application support/Parnote/walletd/x",
+                         "/Users/u/.LOCAL/share/parnote/run/walletd.sock",
+                         "/Users/u/proj/KEYSTORE.json", "/Users/u/proj/Walletd.JSON",
+                         "/Users/u/proj/swaps/AB.WAL", "/Users/u/proj/KeyPair-dev.JSON"};
+        for (iz i = 0; i < countof(blocked); i++) {
+            GuardPath gp = guardpath(os, a, &g, blocked[i], 1);
+            expect(t, concat(a, "parnote.fold.deny.", blocked[i]), istr(a, gp.hard && gp.deny.data != 0), "1");
+        }
+        expect(t, "parnote.fold.allow",
+               istr(a, guardpath(os, a, &g, "/Users/u/proj/readme.md", 1).deny.data != 0), "0");
+        BashGuard bg = {};
+        bg.g       = g;
+        bg.sandbox = SANDBOX_SEATBELT;
+        bg.peers   = "/tmp/p";
+        SandboxPlan sp  = sandboxplan(a, &bg, 0);
+        Str         err = {};
+        Str         sb  = sandboxsbpl(a, &sp, {}, &err);
+        Str fold = "(deny file-read-data file-clone (subpath \"/Users/u/Library/Application Support/parnote\") "
+                   "(require-all (subpath \"/Users/u/Library/Application Support\") (regex #\"^";
+        expect(t, "parnote.fold.seatbelt.read", istr(a, sbhas(sb, fold)), "1");
+        expect(t, "parnote.fold.seatbelt.name",
+               istr(a, sbhas(sb, "/[Pp][Aa][Rr][Nn][Oo][Tt][Ee](/|$)\")))")), "1");
+        expect(t, "parnote.fold.seatbelt.write",
+               istr(a, sbhas(sb, "(deny file-write* file-link (subpath \"/Users/u/.local/share/parnote\") "
+                                 "(require-all")), "1");
+        bg.sandbox = SANDBOX_LANDLOCK;  // Linux: no fold (case-sensitive)
+        SandboxPlan lp = sandboxplan(a, &bg, 0);
+        b32 anyfold = 0;
+        for (iz i = 0; i < lp.reads.len; i++) {
+            anyfold |= lp.reads[i].tier==3 && lp.reads[i].fold;
+        }
+        expect(t, "parnote.fold.landlock", istr(a, anyfold), "0");
+    }
+
+    // 3o. M3b (M3-16): a command given a folder above a Tier-3 root (the
+    // home folder, ~, %USERPROFILE%, the root) would be handed walletd's
+    // secrets: refused by guarddenyunder, which names the root
+    {
+        Os *os = newos(a, 1 << 16);
+        Str dirs[] = {"/home", "/home/u", "/home/u/proj", "/home/u/.local", "/home/u/.local/share",
+                      "/home/u/.local/share/parnote", "/wd", "/wd/pn"};
+        for (iz i = 0; i < countof(dirs); i++) {
+            os_mkdirs(os, *a, dirs[i]);
+        }
+        addenv(os, a, "PARNOTE_WALLETD_DATA_DIR=/wd/pn");
+        Guard g = newguard(os, a, "/home/u/proj", "/home/u", {}, "", 0);
+        Str above[] = {"/home/u", "/home", "/", "/wd"};
+        for (iz i = 0; i < countof(above); i++) {
+            b32 t3 = 0;
+            Str d  = guarddenyunder(&g, above[i], above[i], 0, &t3);
+            expect(t, concat(a, "parnote.under.", above[i]), istr(a, d.data != 0 && t3), "1");
+        }
+        b32 t3 = 0;
+        expect(t, "parnote.under.home.root",
+               guarddenyunder(&g, "/home/u", {}, 0, &t3), "/home/u/.config/parnote");
+        Str clear[] = {"/home/u/proj", "/home/u/.local/share/parnote/walletd", "/wd/pn", "/tmp"};
+        for (iz i = 0; i < countof(clear); i++) {
+            b32 c3 = 0;
+            Str d  = guarddenyunder(&g, clear[i], clear[i], 0, &c3);
+            expect(t, concat(a, "parnote.under.clear.", clear[i]), istr(a, d.data != 0 || c3), "0");
+        }
+        Guard w = newguard(os, a, "C:\\W", "C:\\Users\\U", {}, "", 1);
+        b32 w3 = 0;
+        expect(t, "parnote.under.userprofile",
+               istr(a, guarddenyunder(&w, "c:/users/u", {}, 0, &w3).data != 0 && w3), "1");
+    }
+
+    // 3p. M3b (M3-16): a Tier-3 path is refused in an attended session,
+    // never put to the user as an ask; a path merely outside is still asked
+    {
+        Arena  ea = t->perm;
+        CfgEnv v  = newcfgenv(&ea);
+        os_write(v.os, ea, "/r/h.ini", "\n");
+        Str dirs[] = {"/home", "/home/u", "/home/u/proj", "/home/u/.local", "/home/u/.local/share",
+                      "/home/u/.local/share/parnote", "/home/u/.local/share/parnote/walletd", "/else"};
+        for (iz i = 0; i < countof(dirs); i++) {
+            os_mkdirs(v.os, ea, dirs[i]);
+        }
+        os_write(v.os, ea, "/home/u/.local/share/parnote/walletd/keystore.json", "{}");
+        os_write(v.os, ea, "/else/notes.txt", "x");
+        Engine *e = alloc<Engine>(&ea);
+        e->os  = v.os;
+        e->cfg = newconfig(v.os, &ea, v.scratch, "/r/h.ini", 0);
+        e->ini = e->cfg->ini;
+        e->out = newmailbox(&ea, 1<<18, 0, 0);
+        Str targets[] = {"/home/u/.local/share/parnote/walletd/keystore.json", "~/proj/keystore.json",
+                         "/else/notes.txt"};
+        for (iz i = 0; i < countof(targets); i++) {
+            Session *s = alloc<Session>(&ea);
+            s->e        = e;
+            s->perm     = carve(&ea, 1<<18);
+            s->sid      = "tier3";
+            s->dir      = "/home/u/proj";
+            s->cwd      = "/home/u/proj";
+            s->attended = 1;
+            s->guard    = newguard(v.os, &s->perm, "/home/u/proj", "/home/u", {}, "", 0);
+            s->log      = logopen(v.os, &ea, v.scratch, "/home/u/proj/events.jsonl", "tier3", 1<<20);
+            Block c = {};
+            c.id   = "r1";
+            c.name = "read";
+            c.args = concat(&ea, concat(&ea, "{\"path\":\"", targets[i]), "\"}");
+            s->calls   = push(&ea, s->calls, c);
+            s->callidx = 0;
+            mailtake(e->out);
+            b32  done = runtool(s, v.scratch);
+            Mail m    = mailtake(e->out);
+            Str  out  = {};
+            for (Record r = mailnext(&m); r.ok; r = mailnext(&m)) {
+                out = concat(&ea, out, r.data);
+            }
+            Str  k     = concat(&ea, "parnote.noask.", targets[i]);
+            b32  tier3 = i < 2;
+            expect(t, concat(&ea, k, ".asked"), istr(&ea, find(out, "\"ev\":\"ask\"") >= 0), tier3 ? "0" : "1");
+            expect(t, concat(&ea, k, ".done"), istr(&ea, done), tier3 ? "1" : "0");
+            if (tier3) {
+                expect(t, concat(&ea, k, ".denied"),
+                       istr(&ea, find(out, "\"status\":\"denied\"") >= 0 &&
+                                 find(out, "Parnote wallet secret") >= 0), "1");
+            }
+        }
+    }
+
+    // 3q. M3b (M3-09): Bypass mode asks nothing, so it needs an OS sandbox
+    // around the shell's programs; with none (Windows always, [sandbox]
+    // mode = off, a probe that finds nothing) it is refused, failing
+    // closed, and the session stays in Build
+    {
+        Arena  ea = t->perm;
+        CfgEnv v  = newcfgenv(&ea);
+        os_write(v.os, ea, "/r/h.ini", "\n");
+        os_write(v.os, ea, "/r/off.ini", "[sandbox]\nmode = off\n");
+        os_mkdirs(v.os, ea, "/s");
+        Engine *e = alloc<Engine>(&ea);
+        e->os  = v.os;
+        e->cfg = newconfig(v.os, &ea, v.scratch, "/r/h.ini", 0);
+        e->ini = e->cfg->ini;
+        e->out = newmailbox(&ea, 1<<18, 0, 0);
+        Session *s = alloc<Session>(&ea);
+        s->e    = e;
+        s->perm = carve(&ea, 1<<18);
+        s->sid  = "bypass";
+        s->dir  = "/s";
+        s->cwd  = "/s";
+        s->log  = logopen(v.os, &ea, v.scratch, "/s/events.jsonl", "bypass", 1<<20);
+        // The test platform's probe finds no sandbox, as Windows' never does
+        Str why = bypassrefusal(e, &ea);
+        expect(t, "parnote.bypass.none", istr(&ea, find(why, "no sandbox in the tests") >= 0), "1");
+        cmdmode(e, s, v.scratch, 1, jsonparse(&ea, "{\"mode\":\"bypass\"}").root);
+        expect(t, "parnote.bypass.none.mode", modenames[s->mode], "default");
+        Mail m   = mailtake(e->out);
+        Str  out = {};
+        for (Record r = mailnext(&m); r.ok; r = mailnext(&m)) {
+            out = concat(&ea, out, r.data);
+        }
+        expect(t, "parnote.bypass.none.reply",
+               istr(&ea, find(out, "\"ok\":0") >= 0 && find(out, "needs an OS sandbox") >= 0), "1");
+        // Plan mode and Build are unaffected
+        cmdmode(e, s, v.scratch, 2, jsonparse(&ea, "{\"mode\":\"default\"}").root);
+        expect(t, "parnote.bypass.default", modenames[s->mode], "default");
+        // A sandbox there (Landlock, as the probe would report): allowed
+        e->sbprobed = 1;
+        e->sbbwrap  = {};
+        e->sbprobe  = {};
+        e->sbprobe.backend = SANDBOX_LANDLOCK;
+        expect(t, "parnote.bypass.sandboxed", istr(&ea, bypassrefusal(e, &ea).len), "0");
+        mailtake(e->out);
+        cmdmode(e, s, v.scratch, 3, jsonparse(&ea, "{\"mode\":\"bypass\"}").root);
+        expect(t, "parnote.bypass.sandboxed.mode", modenames[s->mode], "bypass");
+        // The user turned the sandbox off: refused again
+        e->cfg = newconfig(v.os, &ea, v.scratch, "/r/off.ini", 0);
+        e->ini = e->cfg->ini;
+        expect(t, "parnote.bypass.off",
+               istr(&ea, find(bypassrefusal(e, &ea), "[sandbox] mode = off") >= 0), "1");
+    }
+
     // 3g. M3: on Windows the engine's wallet lock watches walletd's named
     // pipe the way it watches the socket: held while the pipe exists, and
     // held when its name is unknown (no user SID); Studio's own check too
@@ -1489,6 +1734,26 @@ static void test_parnote(Test *t)
         char const *z = parnote_z(&ea, Str(raw, 3));
         expect(t, "parnote.zlabel", parnote_cstr(z), "Tor");
         expect(t, "parnote.zlabel.empty", parnote_cstr(parnote_z(&ea, Str{})), "");
+    }
+
+    // 9g. M3-15: the Windows reader's decision after a read, on every
+    // platform. A send that failed sets the (manual reset) stop event
+    // without closing: the reader must end with an I/O error, never take
+    // the cancelled read as a pump timeout and spin
+    {
+        expect(t, "parnote.readend.closing", istr(a, parnote_ipc_readend(1, 1, 0, PIPC_ERR_ABORTED)), "-1");
+        expect(t, "parnote.readend.closing.ok", istr(a, parnote_ipc_readend(1, 0, 1, 0)), "-1");
+        expect(t, "parnote.readend.broken.cancelled",
+               istr(a, parnote_ipc_readend(0, 1, 0, PIPC_ERR_ABORTED)), istr(a, PIPC_END_IOERR));
+        expect(t, "parnote.readend.broken.delivered",
+               istr(a, parnote_ipc_readend(0, 1, 1, 0)), istr(a, PIPC_END_IOERR));
+        expect(t, "parnote.readend.timeout", istr(a, parnote_ipc_readend(0, 0, 0, PIPC_ERR_ABORTED)), "0");
+        expect(t, "parnote.readend.delivered", istr(a, parnote_ipc_readend(0, 0, 1, 0)), "0");
+        expect(t, "parnote.readend.eof",
+               istr(a, parnote_ipc_readend(0, 0, 0, PIPC_ERR_BROKEN)), istr(a, PIPC_END_EOF));
+        expect(t, "parnote.readend.notconnected",
+               istr(a, parnote_ipc_readend(0, 0, 0, PIPC_ERR_NOT_CONNECTED)), istr(a, PIPC_END_EOF));
+        expect(t, "parnote.readend.ioerr", istr(a, parnote_ipc_readend(0, 0, 0, 5)), istr(a, PIPC_END_IOERR));
     }
 
     #if !defined(_WIN32)

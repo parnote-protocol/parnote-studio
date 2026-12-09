@@ -536,7 +536,12 @@ static void test_guard(Test *t)
                under[i].want);
     }
     Guard nd = newguard(os, a, "/w", "/home/u", {}, "", 0);
-    expect(t, "denyunder none", istr(a, guarddenyunder(&nd, "/", "/").data != 0), "0");
+    expect(t, "denyunder none", istr(a, guarddenyunder(&nd, "/w", "/w").data != 0), "0");
+    // M3b: with no deny of the user's, "/" still holds the Tier-3 roots
+    b32 t3 = 0;
+    Str root = guarddenyunder(&nd, "/", "/", 0, &t3);
+    expect(t, "denyunder tier3", concat(a, root.data ? root : Str("-"), t3 ? Str(" t3") : Str("")),
+           "/home/u/.config/parnote t3");
 
     // Other sessions' worktrees, a hole not the user's: only with any
     {

@@ -9,7 +9,12 @@
 #                                   resources and -municode, which MSVC
 #                                   lacks; the toolchain is the one
 #                                   release.yml pins by SHA-256), and the
-#                                   Rust MSVC toolchain for walletd
+#                                   Rust MSVC toolchain for walletd. GCC
+#                                   is on PATH, and CC and CXX name it,
+#                                   only inside Studio's build and test
+#                                   steps: cargo's C builds (ring, the
+#                                   bundled SQLite) target MSVC and must
+#                                   find cl, never w64devkit's gcc
 #
 # On every push and pull request each platform builds Parnote Studio
 # (Release) and runs its whole ctest (unit, clearnet, fonts, selftest,
@@ -19,9 +24,11 @@
 # parnote-studio, parnote-walletd, README.md and UNLICENSE (.tar.gz on
 # Linux and macOS, .zip on Windows); the release job checks every archive
 # against its digest, writes SHA256SUMS, keeps them as the run's
-# artifacts, and attaches them to a draft GitHub Release of the tag. Run
-# by hand (workflow_dispatch), the platforms package too, as artifacts
-# only.
+# artifacts, and attaches them to a draft GitHub Release of the tag
+# (never replacing an asset, and never touching a release that is already
+# published). On macOS the packaged programs and the app are signed ad
+# hoc with the hardened runtime. Run by hand (workflow_dispatch), the
+# platforms package too, as artifacts only.
 #
 # parnote-protocol/parnote is private until its Phase 4 release: its
 # checkout uses the PARNOTE_CHECKOUT_TOKEN secret (read access to that
@@ -48,9 +55,9 @@ defaults:
 
 env:
   # parnote-walletd's source: the parnote commit this Studio revision was
-  # verified against (Milestone 3).
+  # verified against (Milestone 3b).
   PARNOTE_REPO: parnote-protocol/parnote
-  PARNOTE_REF: 3a4ecc9546c54243688d3d50d98768b01ad8548f
+  PARNOTE_REF: d54086aec10472374c26573f5a2f21014b6011b0
   W64DEVKIT_VERSION: 2.10.1
   W64DEVKIT_SHA256: add1edf984ce4d473cfeb7c52e0ab38db73a855bba6c7f564d5e16648eb2896a
   CARGO_TERM_COLOR: always
@@ -107,7 +114,9 @@ jobs:
           echo "CC=clang" >>"$GITHUB_ENV"
           echo "CXX=clang++" >>"$GITHUB_ENV"
 
-      # w64devkit, pinned by SHA-256, and Ninja.
+      # w64devkit, pinned by SHA-256, and Ninja. Its bin folder goes to
+      # W64DEVKIT_BIN, not to PATH, and CC and CXX are not set for the job:
+      # only Studio's steps below use GCC (see the header).
       - name: Install the tools (Windows)
         if: runner.os == 'Windows'
         run: |
@@ -116,36 +125,55 @@ jobs:
               "https://github.com/skeeto/w64devkit/releases/download/v$W64DEVKIT_VERSION/$w"
           echo "$W64DEVKIT_SHA256  $RUNNER_TEMP/$w" | sha256sum -c
           7z x -o"$RUNNER_TEMP" "$RUNNER_TEMP/$w" >/dev/null
-          cygpath -w "$RUNNER_TEMP/w64devkit/bin" >>"$GITHUB_PATH"
+          echo "W64DEVKIT_BIN=$(cygpath -u "$RUNNER_TEMP/w64devkit/bin")" >>"$GITHUB_ENV"
           command -v ninja >/dev/null || choco install ninja --no-progress -y
-          echo "CC=gcc" >>"$GITHUB_ENV"
-          echo "CXX=g++" >>"$GITHUB_ENV"
 
+      # walletd's own pinned toolchain (parnote/walletd/rust-toolchain.toml).
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
-          rustc --version
-          cargo --version
+          (cd parnote/walletd && rustup toolchain install && rustc --version && cargo --version)
 
       - name: Build Parnote Studio (Release)
         working-directory: studio
         run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+              export PATH="$W64DEVKIT_BIN:$PATH" CC=gcc CXX=g++
+          fi
           cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
               -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX"
           cmake --build build
 
       - name: Test Parnote Studio
         working-directory: studio
-        run: ctest --test-dir build --output-on-failure
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+              export PATH="$W64DEVKIT_BIN:$PATH"
+          fi
+          ctest --test-dir build --output-on-failure
 
+      # On Windows cargo's C builds target MSVC: no GCC on PATH, no CC or
+      # CXX, and cc-rs finds cl itself (checked before building).
       - name: Test parnote-walletd
         working-directory: parnote/walletd
-        run: cargo test --locked
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+              unset CC CXX
+              if [ -n "${CC_x86_64_pc_windows_msvc-}${CXX_x86_64_pc_windows_msvc-}" ]; then
+                  echo "::error::a C compiler override would reach cargo's MSVC build"
+                  exit 1
+              fi
+          fi
+          cargo test --locked
 
       - name: Build parnote-walletd (release)
         working-directory: parnote/walletd
-        run: cargo build --release --locked
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+              unset CC CXX
+          fi
+          cargo build --release --locked
 
       - name: Package
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
@@ -168,6 +196,32 @@ jobs:
           fi
           cp "parnote/walletd/target/release/parnote-walletd$exe" "dist/$name/"
           cp studio/README.md studio/UNLICENSE "dist/$name/"
+          # macOS: every program and the app signed ad hoc with the hardened
+          # runtime (no injected libraries, no debugger attach), each
+          # helper keeping its identifier, the app last, as it seals the
+          # helper inside it; each signature then verified
+          if [ "$RUNNER_OS" = macOS ]; then
+              sign() { codesign --force --options runtime --timestamp=none --sign - "$@"; }
+              sign --identifier io.parnote.walletd "dist/$name/parnote-walletd"
+              sign --preserve-metadata=identifier "dist/$name/parnote-studio"
+              if [ -f "dist/$name/parnote-studio-desktop" ]; then
+                  sign --preserve-metadata=identifier "dist/$name/parnote-studio-desktop"
+              fi
+              app="dist/$name/Parnote Studio.app"
+              if [ -d "$app" ]; then
+                  sign --preserve-metadata=identifier "$app/Contents/MacOS/prospero-desktop"
+                  sign --preserve-metadata=identifier "$app"
+              fi
+              for f in "dist/$name/parnote-walletd" "dist/$name/parnote-studio" \
+                       "dist/$name/parnote-studio-desktop" "$app"; do
+                  [ -e "$f" ] || continue
+                  codesign --verify --deep --strict --verbose=2 "$f"
+                  codesign -dv "$f" 2>&1 | grep -q 'flags=.*runtime' || {
+                      echo "::error::$f lacks the hardened runtime"
+                      exit 1
+                  }
+              done
+          fi
           cd dist
           if [ "$RUNNER_OS" = Windows ]; then
               7z a -tzip "$name.zip" "$name" >/dev/null
@@ -214,14 +268,24 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+      # Only ever a draft: a release of the tag that is already published
+      # is never changed (the job fails), and no asset is replaced (no
+      # --clobber), so a published archive can never be swapped under its
+      # SHA256SUMS.
       - name: Attach to a draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           r=$GITHUB_REPOSITORY
-          if ! gh release view "$GITHUB_REF_NAME" -R "$r" >/dev/null 2>&1; then
+          if gh release view "$GITHUB_REF_NAME" -R "$r" >/dev/null 2>&1; then
+              draft=$(gh release view "$GITHUB_REF_NAME" -R "$r" --json isDraft --jq .isDraft)
+              if [ "$draft" != true ]; then
+                  echo "::error::the release of $GITHUB_REF_NAME is already published; refusing to change it"
+                  exit 1
+              fi
+          else
               gh release create "$GITHUB_REF_NAME" -R "$r" --verify-tag --draft \
                   --title "Parnote Studio $GITHUB_REF_NAME" \
                   --notes "Parnote Studio and parnote-walletd for Linux, macOS and Windows. Verify each archive against SHA256SUMS."
           fi
-          gh release upload "$GITHUB_REF_NAME" -R "$r" --clobber dist/*
+          gh release upload "$GITHUB_REF_NAME" -R "$r" dist/*

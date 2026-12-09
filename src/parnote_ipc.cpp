@@ -373,6 +373,32 @@ static void parnote_seterr(char *err, iz cap, Str msg)
     }
 }
 
+// The Win32 errors the Windows reader tells apart (winerror.h).
+enum : i32 {
+    PIPC_ERR_BROKEN        = 109,  // ERROR_BROKEN_PIPE
+    PIPC_ERR_NOT_CONNECTED = 233,  // ERROR_PIPE_NOT_CONNECTED
+    PIPC_ERR_ABORTED       = 995,  // ERROR_OPERATION_ABORTED
+};
+
+// What the Windows reader does once an overlapped read finished or was
+// cancelled (pure, so every platform's tests check it): -1 once the
+// opener let go; PIPC_END_IOERR while the stop event is set without that,
+// which parnote_ipc_send does when a write failed (the event is manual
+// reset, so going on would wake at once, cancel the read and spin); 0 to
+// go on, for a read that delivered (ok) or was cancelled by a pump
+// timeout; else the end the read's error means.
+static i32 parnote_ipc_readend(b32 closing, b32 stopped, b32 ok, i32 err)
+{
+    if (closing) {
+        return -1;
+    } else if (stopped) {
+        return PIPC_END_IOERR;
+    } else if (ok || err==PIPC_ERR_ABORTED) {
+        return 0;
+    }
+    return err==PIPC_ERR_BROKEN || err==PIPC_ERR_NOT_CONNECTED ? PIPC_END_EOF : PIPC_END_IOERR;
+}
+
 #if !defined(_WIN32)
 
 struct ParnoteIpc {
@@ -675,7 +701,33 @@ static void parnote_ipc_close(ParnoteIpc *c)
     parnote_ipc_release(c);
 }
 
-#else  // _WIN32
+#elif defined(PROSPERO_TEST_PLATFORM)
+
+// The Windows build of the unit tests (main_test.cpp): its platform layer
+// is in-memory and has no pipes, events or threads, so the transport is a
+// stub that never connects; the protocol layer below is tested against
+// canned frames, as on POSIX, and the real Win32 transport is compiled
+// only into the app (main_win32.cpp).
+struct ParnoteIpc {
+    i32 unused;
+};
+
+static Str parnote_ipc_path(Arena *a, Str)
+{
+    return os_walletd_pipe(0, a);
+}
+
+static ParnoteIpc *parnote_ipc_open(Str, Mailbox *, u32, u64, b32, i32 *, char *err, iz errcap)
+{
+    parnote_seterr(err, errcap, "no walletd transport in the unit tests");
+    return 0;
+}
+
+static b32  parnote_ipc_send(ParnoteIpc *, Str) { return 0; }
+static void parnote_ipc_close(ParnoteIpc *) {}
+static i32  parnote_ipc_pump(ParnoteIpc *, i32) { return PIPC_END_IOERR; }
+
+#else  // _WIN32, the app
 
 // walletd's Windows endpoint, \\.\pipe\parnote-walletd-<user SID>
 // (walletd/src/transport/windows.rs): owned by the user's SID with a DACL
@@ -686,11 +738,6 @@ static void parnote_ipc_close(ParnoteIpc *c)
 // one overlapped read and a stop event, so an idle connection costs no
 // wakeups, and posts each whole frame to the mailbox; the end goes as a
 // last record, as on POSIX.
-enum : i32 {
-    PIPC_ERR_ABORTED       = 995,  // ERROR_OPERATION_ABORTED
-    PIPC_ERR_NOT_CONNECTED = 233,  // ERROR_PIPE_NOT_CONNECTED
-};
-
 struct ParnoteIpc {
     uz       h;
     uz       stop;      // manual reset: the opener let go
@@ -728,14 +775,22 @@ static Str parnote_ipc_path(Arena *a, Str)
     return os_walletd_pipe(0, a);
 }
 
+// Whether the stop event is set: the opener let go, or a send failed.
+static b32 parnote_ipc_stopped(ParnoteIpc *c)
+{
+    return WaitForSingleObject(c->stop, 0) == WAIT_OBJECT_0;
+}
+
 // One round of the reader, as the POSIX one: wait for bytes (ms
 // milliseconds, forever if negative) or the stop event, read what came,
 // and post each whole frame. Returns 0 to go on, a PIPC_END_* when the
-// connection ended, or -1 when the opener let go.
+// connection ended, or -1 when the opener let go (parnote_ipc_readend).
 static i32 parnote_ipc_pump(ParnoteIpc *c, i32 ms)
 {
-    if (__atomic_load_n(&c->closing, __ATOMIC_ACQUIRE)) {
-        return -1;
+    i32 end = parnote_ipc_readend(__atomic_load_n(&c->closing, __ATOMIC_ACQUIRE),
+                                  parnote_ipc_stopped(c), 1, 0);
+    if (end) {
+        return end;
     }
     Overlapped ov = {};
     ov.event = c->rev;
@@ -754,14 +809,12 @@ static i32 parnote_ipc_pump(ParnoteIpc *c, i32 ms)
         }
     }
     i32 n = 0;
-    ok = GetOverlappedResult(c->h, &ov, &n, 1);  // done, or cancelled
-    if (__atomic_load_n(&c->closing, __ATOMIC_ACQUIRE)) {
-        return -1;
-    } else if (!ok) {
-        err = GetLastError();
-        return err==PIPC_ERR_ABORTED   ? 0
-             : err==ERROR_BROKEN_PIPE || err==PIPC_ERR_NOT_CONNECTED ? PIPC_END_EOF
-             : PIPC_END_IOERR;
+    ok  = GetOverlappedResult(c->h, &ov, &n, 1);  // done, or cancelled
+    err = ok ? 0 : GetLastError();
+    end = parnote_ipc_readend(__atomic_load_n(&c->closing, __ATOMIC_ACQUIRE),
+                              parnote_ipc_stopped(c), ok, err);
+    if (end || !ok) {
+        return end;
     }
     c->len += (iz)n;
     iz off = 0;

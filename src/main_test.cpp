@@ -2,6 +2,12 @@
 // clock, and single-threaded stand-ins for threads, locks, and events.
 // $ cmake --build build && ./build/prospero_test
 // This is free and unencumbered software released into the public domain.
+
+// This translation unit is the test platform: platform-specific layers it
+// includes (parnote_ipc.cpp's walletd transport) pick their test stand-ins
+// on Windows instead of the app's Win32 code.
+#define PROSPERO_TEST_PLATFORM 1
+
 #include <stdio.h>
 #include <stdlib.h>
 #if !defined(_WIN32)

@@ -6175,7 +6175,8 @@ struct PatchGuard {
     b32       many;
     Str       nul;
     Str       state;
-    GuardPath deny;  // in Bypass, a file the user denied: refused
+    GuardPath deny;  // a hard deny in any mode, or in Bypass a file the
+                     // user denied: refused
 };
 
 static b32 gitcontrol(Session *, Arena, Str);
@@ -6207,8 +6208,8 @@ static PatchGuard patchguard(Session *s, Arena *a, Patch *p, Str allowed)
                 r.nul = g.path;
             } else if (!r.state.data && bypassrefuses(s, *a, g.path)) {
                 r.state = g.path;
-            } else if (!r.deny.path.data && g.deny.data && bypassing(s)) {
-                r.deny = g;
+            } else if (!r.deny.path.data && g.deny.data && (bypassing(s) || g.hard)) {
+                r.deny = g;  // a hard deny in every mode, the user's in Bypass
             }
         }
     }
@@ -6244,8 +6245,10 @@ static void runpatch(Session *s, Arena scratch, Args *args, Str allowed)
         toolend(s, scratch, "denied", text, 0, 0, {}, 0);
         return;
     } else if (pg.deny.path.data) {
-        Str text = guarddenyrefusal(&scratch, toolnames[TOOL_EDIT], pg.deny.path,
-                                    pg.deny.deny);
+        Str text = pg.deny.hard
+            ? guardhardrefusal(&scratch, toolnames[TOOL_EDIT], pg.deny.path, pg.deny.deny,
+                               s->guard.win)
+            : guarddenyrefusal(&scratch, toolnames[TOOL_EDIT], pg.deny.path, pg.deny.deny);
         toolend(s, scratch, "denied", text, 0, 0, {}, 0);
         return;
     } else if (pg.out.path.data && !bypassing(s)) {
@@ -6313,15 +6316,20 @@ static b32 readpdf(Session *, Arena, Str, Args *);
 static b32 runfile(Session *s, Arena scratch, i32 tool, Str path, Args *args)
 {
     Str deny = {};
-    if (bypassing(s) && !(tool==TOOL_EDIT && s->te.edit==EDIT_PATCH)) {
-        // Bypass asks about nothing, but keeps out of the user's denies
-        deny = guardpath(s->e->os, &scratch, &s->guard, path, toolreads(tool)).deny;
+    b32 hard = 0;
+    if (!(tool==TOOL_EDIT && s->te.edit==EDIT_PATCH)) {
+        // Bypass asks about nothing, but keeps out of the user's denies;
+        // no mode reaches a hard one (runtool refused it already)
+        GuardPath gp = guardpath(s->e->os, &scratch, &s->guard, path, toolreads(tool));
+        hard = gp.hard;
+        deny = hard || bypassing(s) ? gp.deny : Str{};
     }
     if (cut(path, 0).ok && bypassing(s)) {
         toolend(s, scratch, "denied", NULREFUSAL, 0, 0, {}, 0);
         return 1;
     } else if (deny.data) {
-        Str text = guarddenyrefusal(&scratch, toolnames[tool], path, deny);
+        Str text = hard ? guardhardrefusal(&scratch, toolnames[tool], path, deny, s->guard.win)
+                        : guarddenyrefusal(&scratch, toolnames[tool], path, deny);
         toolend(s, scratch, "denied", text, 0, 0, {}, 0);
         return 1;
     } else if (tool==TOOL_GREP || tool==TOOL_GLOB) {
@@ -7202,6 +7210,13 @@ static b32 askpath(Session *s, Arena scratch, i32 tool, Str who, b32 read,
     Engine   *e    = s->e;
     Block    *c    = &s->calls[s->callidx];
     GuardHint h    = {};
+    if (gp->hard) {
+        // Never put to the user: a hard deny is refused in every mode
+        Str text = guardhardrefusal(&scratch, who, gp->path, gp->deny, s->guard.win);
+        toolstart(s, scratch);
+        toolend(s, scratch, "denied", text, 0, 0, {}, 0);
+        return 1;
+    }
     if (!gp->diverged) {
         h = guardhint(e->os, &scratch, &s->guard, gp->path, read, create);
     }
@@ -7676,6 +7691,28 @@ static Str sandboxwhy(SandboxProbe *p)
 static i32 sandboxbackend(Engine *e)
 {
     return sandboxmode(e)==SBMODE_OFF ? SANDBOX_OFF : sandboxprobe(e)->backend;
+}
+
+// Why Bypass mode is refused now, or null. Bypass asks about nothing, so
+// only the OS sandbox around the shell's runs keeps a program the agent
+// starts out of the Tier-3 paths (walletd's keystore, state and socket),
+// which no guard sees inside a program. Without one (Windows has none,
+// os_sandboxprobe; [sandbox] mode = off; a Linux with neither bwrap nor
+// Landlock) Bypass fails closed: the session stays in Build, asking.
+static Str bypassrefusal(Engine *e, Arena *a)
+{
+    if (sandboxbackend(e) != SANDBOX_OFF) {
+        return {};
+    }
+    Str why = sandboxmode(e)==SBMODE_OFF ? Str("[sandbox] mode = off")
+            : sandboxprobe(e)->why.len  ? sandboxprobe(e)->why
+            :                             Str("no OS sandbox was found");
+    Buf b(a, 256 + why.len);
+    print(&b, "Bypass mode needs an OS sandbox around the shell's programs, and "
+              "this system has none (");
+    print(&b, why);
+    print(&b, "), so Bypass stays off and the agent keeps asking.");
+    return finish(&b);
 }
 
 // An absolute path's real form, for the sandbox, which matches only
@@ -18081,7 +18118,8 @@ static b32 cmdcall(Session *s, Arena scratch, CmdTool *ct)
         b32       read = !p->write;
         GuardPath g    = guardpath(os, &scratch, &s->guard, p->value, read);
         Str       real = g.real.data ? g.real : realpathof(os, &scratch, g.path, win);
-        Str       deny = guarddenyunder(&s->guard, g.path, real);
+        b32       t3   = 0;
+        Str       deny = guarddenyunder(&s->guard, g.path, real, 0, &t3);
         Str       hole = deny.data ? Str{} : guarddenyunder(&s->guard, g.path, real, 1);
         hole = hole.data && os_list(os, &scratch, hole) ? hole : Str{};  // one there now
         Str       who  = cmdwho(&scratch, ct, read);
@@ -18121,12 +18159,16 @@ static b32 cmdcall(Session *s, Arena scratch, CmdTool *ct)
             cmdputwhere(&b, ca.line, p->arg);
             print(&b, ") holds ");
             print(&b, deny);
-            print(&b, ", which the user denied, and ");
+            print(&b, t3 ? Str(", a Parnote wallet secret root that no mode, grant or "
+                               "answer opens, and ")
+                         : Str(", which the user denied, and "));
             print(&b, ct->name);
             print(&b, " would be given all of it. Give paths that leave ");
             print(&b, deny);
             print(&b, " out.");
             text = finish(&b);
+        } else if (g.hard) {
+            text = guardhardrefusal(&scratch, who, g.path, g.deny, win);
         } else if (bypass && g.deny.data) {
             text = guarddenyrefusal(&scratch, who, g.path, g.deny);
         } else if (bypass && !read && bypassrefuses(s, scratch, g.path, 1)) {
@@ -18292,7 +18334,7 @@ static b32 runtool(Session *s, Arena scratch)
     b32 bypass = bypassing(s);
     if (!s->blocked && tool==TOOL_EDIT && s->te.edit==EDIT_PATCH && !args.issues.len) {
         PatchGuard pg = patchguard(s, &scratch, &args.patch, {});
-        if (planpatchout(s, scratch, &args.patch).data || bypass) {
+        if (planpatchout(s, scratch, &args.patch).data || bypass || pg.deny.hard) {
             toolstart(s, scratch);
             return runfile(s, scratch, tool, s->guard.cwd, &args);  // or refused
         } else if (pg.many) {
@@ -18311,6 +18353,14 @@ static b32 runtool(Session *s, Arena scratch)
     if (!s->blocked && tool!=TOOL_NONE && toolhaspath(tool) && !args.issues.len) {
         Str       want = args.path.data ? args.path : Str(".");
         GuardPath g    = guardpath(e->os, &scratch, &s->guard, want, toolreads(tool));
+        if (g.hard) {
+            // Tier-3, or a device, stream or network path: refused in every
+            // mode, never asked about (an attended session included)
+            Str text = guardhardrefusal(&scratch, toolnames[tool], g.path, g.deny, s->guard.win);
+            toolstart(s, scratch);
+            toolend(s, scratch, "denied", text, 0, 0, {}, 0);
+            return 1;
+        }
         b32       mine = isplanfile(s, g.path) ||  // the harness's own file
                          (toolreads(tool) && !g.deny.data &&
                           ancestorplan(s, scratch, g.path));
@@ -24534,8 +24584,8 @@ static void cmdnew(Engine *e, Arena scratch, i64 id, Json *j)
         setmode(s, scratch, MODE_PLAN, "new");
     } else if (task.plan) {
         setmode(s, scratch, MODE_PLAN, "parent");  // read-only for its task
-    } else if (task.bypass) {
-        setmode(s, scratch, MODE_BYPASS, "parent");
+    } else if (task.bypass && !bypassrefusal(e, &scratch).len) {
+        setmode(s, scratch, MODE_BYPASS, "parent");  // with no sandbox, Build
     }
     if (task.ok) {
         Str title = task.title.len ? task.title : task.prompt;
@@ -26990,8 +27040,10 @@ static void cmdmode(Engine *e, Session *s, Arena scratch, i64 id, Json *j)
     i32 mode = modefind(jsonstr(jsonget(j, "mode")));
     b32 own  = s->state==S_ASK && (s->ask.tool==TOOL_PLANENTER ||
                                    s->ask.tool==TOOL_PLANEXIT);
+    Str nobp = mode==MODE_BYPASS ? bypassrefusal(e, &scratch) : Str{};
     Str err  = mode<0   ? Str("mode must be plan, bypass or default") :
                s->psid.len ? Str("a subagent's mode is its parent's") :
+               nobp.len ? nobp :
                mode==MODE_PLAN && !tooloffered(&s->te, TOOL_PLANEXIT)
                         ? Str("this session has no exit_plan_mode tool") :
                own      ? Str("the agent asks about plan mode: answer that instead")

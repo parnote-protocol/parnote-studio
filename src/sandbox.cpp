@@ -364,7 +364,10 @@ static SandboxPlan sandboxplan(Arena *a, BashGuard *bg, i32 platform)
     // symlinked $HOME), and a walletd --data-dir: walletd's data directory
     // (keystore.json, walletd.json, swaps/ with its *.job.json,
     // burned_keys.bin and key_allocator.json) and socket directory
-    // (run/walletd.sock) are inside them
+    // (run/walletd.sock) are inside them. Matched in any case on Windows
+    // and under Seatbelt alike: macOS's file systems ignore case, so
+    // ~/Library/Application Support/PARNOTE is the same folder
+    b32 t3fold  = win || bg->sandbox == SANDBOX_SEATBELT;
     Str homes[] = {bg->g.home, bg->g.homereal};
     for (iz i = 0; i < countof(homes); i++) {
         if (!homes[i].len) {
@@ -372,18 +375,18 @@ static SandboxPlan sandboxplan(Arena *a, BashGuard *bg, i32 platform)
         }
         for (iz k = 0; k < countof(parnote_homeroots); k++) {
             Str root = join(a, homes[i], parnote_homeroots[k]);
-            sbrule(&w, root, 1, SBR_DENY, 3, win);
-            sbrule(&r, root, 1, SBR_DENY, 3, win);
+            sbrule(&w, root, 1, SBR_DENY, 3, t3fold);
+            sbrule(&r, root, 1, SBR_DENY, 3, t3fold);
         }
         for (iz k = 0; win && k < countof(parnote_winroots); k++) {
             Str root = join(a, homes[i], parnote_winroots[k]);
-            sbrule(&w, root, 1, SBR_DENY, 3, win);
-            sbrule(&r, root, 1, SBR_DENY, 3, win);
+            sbrule(&w, root, 1, SBR_DENY, 3, t3fold);
+            sbrule(&r, root, 1, SBR_DENY, 3, t3fold);
         }
     }
     for (iz i = 0; i < bg->g.walletd.len; i++) {
-        sbrule(&w, bg->g.walletd[i], 1, SBR_DENY, 3, win);
-        sbrule(&r, bg->g.walletd[i], 1, SBR_DENY, 3, win);
+        sbrule(&w, bg->g.walletd[i], 1, SBR_DENY, 3, t3fold);
+        sbrule(&r, bg->g.walletd[i], 1, SBR_DENY, 3, t3fold);
     }
     for (iz i = 0; i < bg->sockets.len; i++) {
         BashGuardPath *s = &bg->sockets[i];

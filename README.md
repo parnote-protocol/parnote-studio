@@ -20,7 +20,7 @@ It talks over local IPC to the process-isolated [`parnote-walletd`][walletd], wh
 
 ## Status
 
-Devnet preview, Linux first. The Windows and macOS code is present but gated.
+Devnet preview, Linux first. The Windows and macOS code is present but gated. Windows has no OS sandbox for the agent's shell, so Bypass mode is refused there (as anywhere without one), and the agent keeps asking.
 
 ## Build (Linux)
 

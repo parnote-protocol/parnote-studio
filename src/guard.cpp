@@ -522,6 +522,10 @@ struct Guard {
                                 //   empty: Tier-3 denies hold under both
     Slice<Str>       walletd;   // a walletd --data-dir's lexical and real
                                 //   paths (PARNOTE_WALLETD_DATA_DIR), denied
+    Slice<Str>       tier3;     // every Tier-3 root, normalized: under home
+                                //   and its real path, and walletd's above;
+                                //   a path holding one is refused to
+                                //   commands (guarddenyunder)
     b32              win;
 };
 
@@ -648,7 +652,9 @@ static Str const parnote_winroots[] = {
 };
 
 // Whether path is under the home directory h at a Parnote secret root
-// (parnote_homeroots, and parnote_winroots on Windows).
+// (parnote_homeroots, and parnote_winroots on Windows). Compared without
+// case on every platform: macOS's file systems fold case by default, and
+// a deny list may only ever deny more.
 static b32 guardparnotehome(Str h, Str path, b32 win)
 {
     if (!h.len) {
@@ -664,24 +670,63 @@ static b32 guardparnotehome(Str h, Str path, b32 win)
         if (issep(a, win) && issep(b, win)) {
             continue;
         }
-        if (win ? (a|0x20)!=(b|0x20) && a!=b : a!=b) {
+        if ((a|0x20)!=(b|0x20) && a!=b) {
             return 0;
         }
     }
     if (path.len > h.len+1 && (h=="/" || path[h.len]=='/')) {
         Str rel = cuthead(path, h.len + (h=="/" ? 0 : 1));
         for (iz i = 0; i < countof(parnote_homeroots); i++) {
-            if (within(parnote_homeroots[i], rel, win)) {
+            if (within(parnote_homeroots[i], rel, 1)) {
                 return 1;
             }
         }
         for (iz i = 0; win && i < countof(parnote_winroots); i++) {
-            if (within(parnote_winroots[i], rel, win)) {
+            if (within(parnote_winroots[i], rel, 1)) {
                 return 1;
             }
         }
     }
     return 0;
+}
+
+// Windows: a WSL path onto a Windows drive, "//wsl.localhost/<distro>/
+// mnt/<d>/x" or "//wsl$/<distro>/mnt/<d>/x" (normalized), as the drive's
+// own "<D>:/x" in buf, else null. netpath lets WSL's hosts through, and a
+// real path never leaves them, so the Tier-3 roots must be matched on the
+// drive the path reaches. A form too long for buf is returned as "C:/",
+// which the caller then denies (fails closed).
+static Str guardwslunmnt(Str path, u8 *buf, iz cap)
+{
+    if (path.len<2 || path[0]!='/' || path[1]!='/') {
+        return {};
+    }
+    iz i = 2;
+    for (; i<path.len && path[i]!='/'; i++) {}
+    Str host = span(path.data+2, path.data+i);
+    if (!equalfold(host, "wsl.localhost") && !equalfold(host, "wsl$")) {
+        return {};
+    }
+    for (i++; i<path.len && path[i]!='/'; i++) {}  // the distribution
+    Str rest = i < path.len ? cuthead(path, i+1) : Str{};
+    if (rest.len<5 || !equalfold(takehead(rest, 4), "mnt/")) {
+        return {};
+    }
+    u8 d = rest[4] | 0x20;
+    if (d<'a' || d>'z' || (rest.len>5 && rest[5]!='/')) {
+        return {};
+    }
+    Str tail = rest.len > 6 ? cuthead(rest, 6) : Str{};
+    if (3+tail.len > cap) {
+        return Str("C:/");
+    }
+    buf[0] = (u8)(d - 0x20);
+    buf[1] = ':';
+    buf[2] = '/';
+    for (iz k = 0; k < tail.len; k++) {
+        buf[3+k] = tail[k];
+    }
+    return Str(buf, 3+tail.len);
 }
 
 // Windows: walletd's roots named by the environment, %LOCALAPPDATA%\parnote
@@ -745,6 +790,11 @@ static Slice<Str> parnote_walletd_socks(Os *os, Arena *a, Str home, b32 win)
 // symlinked $HOME cannot hide them; the Windows %LOCALAPPDATA% and
 // %APPDATA% roots; and a walletd --data-dir (PARNOTE_WALLETD_DATA_DIR).
 // Callers pass the lexical path and, separately, its real path.
+//
+// Names and roots compare without case on every platform (a deny list may
+// only deny more, and macOS folds case). On Windows a name's alternate
+// data stream (":$DATA", ":x") is cut off before the names are matched,
+// and a WSL path onto a drive is matched as that drive's (guardwslunmnt).
 static Str guardparnotedeny(Guard *g, Str path)
 {
     if (!path.len) {
@@ -754,25 +804,38 @@ static Str guardparnotedeny(Guard *g, Str path)
     for (; slash>0 && path[slash-1]!='/'; slash--) {}
     Str base = cuthead(path, slash);
     b32 win  = g->win;
+    for (iz k = 0; win && k < base.len; k++) {
+        if (base[k] == ':') {
+            base = takehead(base, k);  // keystore.json::$DATA
+            break;
+        }
+    }
     static Str const names[] = {
         "admin.sock", "keystore.json", "walletd.json", "walletd.sock",
         "burned_keys.bin", "key_allocator.json",
     };
     for (iz i = 0; i < countof(names); i++) {
-        if (win ? equalfold(base, names[i]) : base==names[i]) {
+        if (equalfold(base, names[i])) {
             return path;
         }
     }
-    if (guardends(base, ".wal", win) || guardends(base, ".head", win) ||
-            guardends(base, ".job.json", win) ||
-            (guardstarts(base, "keypair", win) && guardends(base, ".json", win))) {
+    if (guardends(base, ".wal", 1) || guardends(base, ".head", 1) ||
+            guardends(base, ".job.json", 1) ||
+            (guardstarts(base, "keypair", 1) && guardends(base, ".json", 1))) {
         return path;
     }
     if (guardparnotehome(g->home, path, win) || guardparnotehome(g->homereal, path, win)) {
         return path;
     }
     for (iz i = 0; i < g->walletd.len; i++) {
-        if (within(g->walletd[i], path, win)) {
+        if (within(g->walletd[i], path, 1)) {
+            return path;
+        }
+    }
+    if (win) {
+        u8  buf[4096];
+        Str drive = guardwslunmnt(path, buf, (iz)sizeof(buf));
+        if (drive.data && guardparnotedeny(g, drive).data) {
             return path;
         }
     }
@@ -838,7 +901,11 @@ static Str guarddenylex(Guard *g, Str path)
 // under it: the guard judges that one (GuardPath deny), asking each
 // time. Real may be null. With any, a hole not the user's counts too:
 // other sessions' worktrees, which the program would be handed as well.
-static Str guarddenyunder(Guard *g, Str path, Str real, b32 any = 0)
+//
+// Then a Tier-3 root strictly under path, with *tier3 set: a command
+// given the home folder (~, %USERPROFILE%) or anything above a wallet
+// root would be handed walletd's secrets, whoever asks.
+static Str guarddenyunder(Guard *g, Str path, Str real, b32 any = 0, b32 *tier3 = 0)
 {
     Str forms[2] = {path, real};
     for (iz i = 0; i < g->holes.len; i++) {
@@ -859,6 +926,17 @@ static Str guarddenyunder(Guard *g, Str path, Str real, b32 any = 0)
         }
         if (under && !same) {
             return h->lex;
+        }
+    }
+    for (iz i = 0; i < g->tier3.len; i++) {
+        Str at = g->tier3[i];
+        for (i32 p = 0; p < 2; p++) {
+            if (forms[p].data && within(forms[p], at, 1) && !within(at, forms[p], 1)) {
+                if (tier3) {
+                    *tier3 = 1;
+                }
+                return at;
+            }
         }
     }
     return {};
@@ -933,6 +1011,10 @@ static Guard newguard(Os *os, Arena *perm, Str cwd, Str home, Slice<Str> extra,
         for (iz i = 0; i < roots.len; i++) {
             Str lex  = normpath(perm, hn, roots[i], win);
             Str real = realpathof(os, perm, lex, win);
+            g.tier3 = push(perm, g.tier3, lex);
+            if (g.homereal.len) {
+                g.tier3 = push(perm, g.tier3, normpath(perm, g.homereal, roots[i], win));
+            }
             if (real.data && !(real == lex)) {
                 g.walletd = push(perm, g.walletd, real);
             }
@@ -954,6 +1036,9 @@ static Guard newguard(Os *os, Arena *perm, Str cwd, Str home, Slice<Str> extra,
             g.walletd = push(perm, g.walletd, real);
         }
     }
+    for (iz i = 0; i < g.walletd.len; i++) {
+        g.tier3 = push(perm, g.tier3, g.walletd[i]);
+    }
     guardroot(os, perm, &g, g.cwd, 0);
     for (iz i = 0; i < extra.len; i++) {
         guardroot(os, perm, &g, extra[i], 0);
@@ -971,7 +1056,19 @@ struct GuardPath {
     b32 config;    // Prospero's own configuration: asked about each time
     Str deny;      // the user's deny holding it, when not inside: asked
                    // about each time, never always, and refused in Bypass
+    b32 hard;      // deny is a hard one, refused in every mode and never
+                   // asked about: a Tier-3 path (guardparnotedeny), or on
+                   // Windows a device, stream or network path, lexically
+                   // or for real (a UNC loopback, "\\localhost\C$\x",
+                   // reaches any local file by another name)
 };
+
+// Whether a Windows path (win) is a device, an alternate data stream or
+// the network's (devicepath, netpath), which no file tool is given.
+static b32 guardfar(Str path, b32 win)
+{
+    return win && path.data && (devicepath(path, 1) || netpath(path, 1));
+}
 
 // Resolve a tool's path argument and judge it.
 static GuardPath guardpath(Os *os, Arena *a, Guard *g, Str path, b32 read)
@@ -984,9 +1081,16 @@ static GuardPath guardpath(Os *os, Arena *a, Guard *g, Str path, b32 read)
     path   = g->win ? msysdrive(a, path) : path;
     r.path = normpath(a, g->cwd, expandhome(a, path, g->home, g->win), g->win);
 
+    // Hard denies first: no workspace root, grant or mode opens them
+    if (guardfar(path, g->win) || guardfar(r.path, g->win)) {
+        r.deny = r.path;
+        r.hard = 1;
+        return r;
+    }
     Str pd = guardparnotedeny(g, r.path);
     if (pd.data) {
         r.deny = pd;
+        r.hard = 1;
         return r;
     }
 
@@ -1001,9 +1105,10 @@ static GuardPath guardpath(Os *os, Arena *a, Guard *g, Str path, b32 read)
     if (!lexok) {
         // The real path is not needed, nor looked for, but for a deny
         Str real = realpathof(os, a, r.path, g->win);
-        Str prd  = guardparnotereal(os, a, g, r.path, real);
+        Str prd  = guardfar(real, g->win) ? r.path : guardparnotereal(os, a, g, r.path, real);
         if (prd.data) {
             r.deny = prd;
+            r.hard = 1;
             return r;
         }
         if (guardhasdeny(g)) {
@@ -1013,9 +1118,10 @@ static GuardPath guardpath(Os *os, Arena *a, Guard *g, Str path, b32 read)
     }
 
     r.real = realpathof(os, a, r.path, g->win);
-    Str prd = guardparnotereal(os, a, g, r.path, r.real);
+    Str prd = guardfar(r.real, g->win) ? r.path : guardparnotereal(os, a, g, r.path, r.real);
     if (prd.data) {
         r.deny = prd;
+        r.hard = 1;
         return r;
     }
     b32 holed = 0;
@@ -1279,6 +1385,32 @@ static Str guardstatedenial(Arena *a, Str tool, Str path, Str statedir, Str cwd,
 
 // The tool result for a path the user denied in the Permissions pane,
 // which Bypass mode refuses, though it asks about nothing else.
+// The result of a call on a hard deny (GuardPath hard), in any mode.
+static Str guardhardrefusal(Arena *a, Str tool, Str path, Str deny, b32 win)
+{
+    Buf b(a, 512 + path.len + deny.len);
+    print(&b, "Permission denied: ");
+    print(&b, tool);
+    print(&b, " of ");
+    print(&b, path);
+    if (guardfar(path, win) || guardfar(deny, win)) {
+        print(&b, " is refused: it is a device, an alternate data stream or a "
+                  "network path, which the file tools are never given");
+    } else {
+        print(&b, " is refused: it is a Parnote wallet secret");
+        if (!(deny == path)) {
+            print(&b, " (");
+            print(&b, deny);
+            putbyte(&b, ')');
+        }
+        print(&b, ", which no mode, grant or answer opens");
+    }
+    print(&b, ". Nothing was done and nothing was asked. Do not retry this "
+              "path, and do not reach it or anything in it another way, as "
+              "with the shell. Continue without it.");
+    return finish(&b);
+}
+
 static Str guarddenyrefusal(Arena *a, Str tool, Str path, Str deny)
 {
     Buf b(a, 512 + path.len + deny.len);

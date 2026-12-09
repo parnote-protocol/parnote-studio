@@ -2968,6 +2968,7 @@ W32(i32,    WaitForMultipleObjects(i32, uz *, b32, i32));
 W32(b32,    WaitNamedPipeW(c16 *, i32));
 W32(b32,    ConvertSidToStringSidW(void *, c16 **));
 W32(b32,    EqualSid(void *, void *));
+W32(b32,    GetNamedPipeServerProcessId(uz, i32 *));
 W32(i32,    GetSecurityInfo(uz, i32, i32, void **, void **, void **, void **, void **));
 W32(b32,    ConvertStringSecurityDescriptorToSecurityDescriptorW(c16 *, i32, void **,
                                                                  i32 *));
@@ -3238,11 +3239,12 @@ static void os_connclose(Os *, Conn *c)
     connrelease(c);
 }
 
-// The user's SID, in the arena, or null.
-static void *tokenuser(Arena *a)
+// The user SID of the token of the process with handle proc, in the
+// arena, or null.
+static void *tokenuserof(Arena *a, uz proc)
 {
     uz tok = 0;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) {
+    if (!OpenProcessToken(proc, TOKEN_QUERY, &tok)) {
         return 0;
     }
     void *buf = alloc<uz>(a, 64);  // TOKEN_USER and its SID
@@ -3250,6 +3252,12 @@ static void *tokenuser(Arena *a)
     b32   ok  = GetTokenInformation(tok, TokenUser, buf, 64*(i32)sizeof(uz), &len);
     CloseHandle(tok);
     return ok ? *(void **)buf : 0;
+}
+
+// The user's SID, in the arena, or null.
+static void *tokenuser(Arena *a)
+{
+    return tokenuserof(a, GetCurrentProcess());
 }
 
 // The user's SID as a string, in the arena, or null.
@@ -3686,9 +3694,33 @@ static b32 pipemine(Arena scratch, uz h)
     return r;
 }
 
+// Whether the process serving the pipe whose client end is h runs as
+// this user: its process id (GetNamedPipeServerProcessId), and its
+// token's user SID equal to ours. The pipe's owner SID (pipemine) is what
+// its creator wrote into its descriptor; this asks who the server is.
+// walletd's protected process DACL still grants
+// PROCESS_QUERY_LIMITED_INFORMATION, which OpenProcessToken needs. A
+// server that cannot be asked (gone, or refusing even that) fails closed.
+static b32 pipeservermine(Arena scratch, uz h)
+{
+    i32 pid = 0;
+    if (!GetNamedPipeServerProcessId(h, &pid) || pid<=0) {
+        return 0;
+    }
+    uz proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if (!proc) {
+        return 0;
+    }
+    void *theirs = tokenuserof(&scratch, proc);
+    CloseHandle(proc);
+    void *ours = tokenuser(&scratch);
+    return theirs && ours && EqualSid(theirs, ours);
+}
+
 // Open the client end of a pipe of this user's, waiting a moment while
 // every instance is busy. INVALID_HANDLE_VALUE if nobody listens, or if
-// another user does (ERROR_PIPEOWNER).
+// another user does (ERROR_PIPEOWNER): the pipe's owner SID and its
+// server process's user must both be this user's.
 static uz pipeopen(Arena scratch, Str endpoint)
 {
     if (hasnul(endpoint)) {
@@ -3700,7 +3732,7 @@ static uz pipeopen(Arena scratch, Str endpoint)
         uz h = CreateFileW(name, GENERIC_READ|GENERIC_WRITE, 0, 0, OPEN_EXISTING,
                            FILE_FLAG_OVERLAPPED|SECURITY_SQOS_PRESENT|
                            SECURITY_IDENTIFICATION, 0);
-        if (h!=INVALID_HANDLE_VALUE && !pipemine(scratch, h)) {
+        if (h!=INVALID_HANDLE_VALUE && (!pipemine(scratch, h) || !pipeservermine(scratch, h))) {
             CloseHandle(h);
             SetLastError(ERROR_PIPEOWNER);
             return INVALID_HANDLE_VALUE;
