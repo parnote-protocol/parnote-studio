@@ -1252,6 +1252,7 @@ static void test_parnote(Test *t)
         e->sbbwrap  = {};
         e->sbprobe  = {};
         e->sbprobe.backend = SANDBOX_LANDLOCK;
+        e->sbprobe.detail  = "landlock=8";
         expect(t, "parnote.bypass.sandboxed", istr(&ea, bypassrefusal(e, &ea).len), "0");
         mailtake(e->out);
         cmdmode(e, s, v.scratch, 3, jsonparse(&ea, "{\"mode\":\"bypass\"}").root);
@@ -1282,6 +1283,7 @@ static void test_parnote(Test *t)
         e->sbprobed = 1;
         e->sbprobe  = {};
         e->sbprobe.backend = SANDBOX_LANDLOCK;  // a sandbox there: only the lock refuses
+        e->sbprobe.detail  = "landlock=8";
         Session *s = alloc<Session>(&ea);
         s->e    = e;
         s->perm = carve(&ea, 1<<18);
@@ -1330,6 +1332,37 @@ static void test_parnote(Test *t)
         e->parnote_socks = {};
         e->parnote_wallet_active = 0;
         expect(t, "parnote.s6.socket.gone", istr(&ea, bypassrefusal(e, &ea).len), "0");
+        // Pre-push P1-B: a mode restored as Bypass never bypasses without an
+        // OS sandbox that confines the shell's programs: none (Windows'
+        // SANDBOX_OFF, a Linux with neither bwrap nor Landlock), [sandbox]
+        // mode = off, or Landlock below ABI 3 (no truncate)
+        s->mode = MODE_BYPASS;
+        expect(t, "parnote.p1b.sandboxed", istr(&ea, bypassing(s)), "1");
+        SandboxProbe ll8 = e->sbprobe;
+        e->sbprobe     = {};  // SANDBOX_OFF, as Windows' probe always reports
+        e->sbprobe.why = "no sandbox";
+        expect(t, "parnote.p1b.off.restored", istr(&ea, bypassing(s)), "0");
+        expect(t, "parnote.p1b.off.mode", modenames[modeof(s)], "default");
+        expect(t, "parnote.p1b.off.refused",
+               istr(&ea, find(bypassrefusal(e, &ea), "needs an OS sandbox") >= 0), "1");
+        e->sbprobe.backend = SANDBOX_LANDLOCK;
+        e->sbprobe.detail  = "landlock=2";
+        expect(t, "parnote.p1b.ll2.restored", istr(&ea, bypassing(s)), "0");
+        expect(t, "parnote.p1b.ll2.refused",
+               istr(&ea, find(bypassrefusal(e, &ea), "older than ABI 3") >= 0), "1");
+        e->sbprobe.detail = {};  // no ABI reported: fails closed
+        expect(t, "parnote.p1b.llnone.restored", istr(&ea, bypassing(s)), "0");
+        e->sbprobe.detail = "landlock=3";
+        expect(t, "parnote.p1b.ll3.restored", istr(&ea, bypassing(s)), "1");
+        os_write(v.os, ea, "/r/off.ini", "[sandbox]\nmode = off\n");
+        Config *on = e->cfg;
+        e->cfg = newconfig(v.os, &ea, v.scratch, "/r/off.ini", 0);
+        e->ini = e->cfg->ini;
+        expect(t, "parnote.p1b.cfgoff.restored", istr(&ea, bypassing(s)), "0");
+        e->cfg     = on;
+        e->ini     = on->ini;
+        e->sbprobe = ll8;
+        s->mode    = MODE_BUILD;
         // PARNOTE_WALLET_ACTIVE=1, for good
         e->parnote_wallet_env = 1;
         expect(t, "parnote.s6.env",

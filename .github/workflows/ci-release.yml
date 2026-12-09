@@ -57,7 +57,7 @@ env:
   # parnote-walletd's source: the parnote commit this Studio revision was
   # verified against (Razzer R2 remediation).
   PARNOTE_REPO: parnote-protocol/parnote
-  PARNOTE_REF: 3949b918da21faf2763e52c34659beabdef823b0
+  PARNOTE_REF: b18e24c8dd906c7497b88929849f7510e4c4989d
   W64DEVKIT_VERSION: 2.10.1
   W64DEVKIT_SHA256: add1edf984ce4d473cfeb7c52e0ab38db73a855bba6c7f564d5e16648eb2896a
   CARGO_TERM_COLOR: always

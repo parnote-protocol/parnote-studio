@@ -1604,16 +1604,20 @@ static b32 planning(Session *s)
     return s->mode == MODE_PLAN;
 }
 
+static b32 bypassunconfined(Engine *e);
+
 // Whether the session is in Bypass mode: the nearest of it and its
 // ancestors in memory that is not in Build, as it is now, so that a
 // subagent follows its parent's changes, even while idle. One in Plan
 // mode (a subagent of a planning parent) never bypasses, and no session
 // bypasses while the engine's wallet lock holds (parnote_lock_eval,
-// Razzer R2 S6): whatever mode a session was set or restored to, its
-// asks and its shell's sandbox are Build's while walletd is there.
+// Razzer R2 S6), nor while no OS sandbox can confine its shell's
+// programs (bypassunconfined, pre-push P1-B): whatever mode a session
+// was set or restored to, its asks and its shell's sandbox are Build's
+// while walletd is there or the sandbox is gone.
 static b32 bypassing(Session *s)
 {
-    if (s && s->e && s->e->parnote_wallet_active) {
+    if (s && s->e && (s->e->parnote_wallet_active || bypassunconfined(s->e))) {
         return 0;
     }
     for (i32 n = 0; s && n<=TASK_DEPTH; s = s->parent, n++) {
@@ -7699,6 +7703,30 @@ static i32 sandboxbackend(Engine *e)
     return sandboxmode(e)==SBMODE_OFF ? SANDBOX_OFF : sandboxprobe(e)->backend;
 }
 
+// The Landlock ABI a probe reports (its detail's landlock=N), or 0.
+static i32 sandboxllabi(SandboxProbe *p)
+{
+    for (Str d = p->detail; d.len;) {
+        Cut c = cut(d, ' ');
+        d = c.tail;
+        if (startswith(c.head, "landlock=")) {
+            Int abi = parseint(cuthead(c.head, 9));
+            return abi.ok && abi.val>0 && abi.val<1000 ? (i32)abi.val : 0;
+        }
+    }
+    return 0;
+}
+
+// Whether Bypass would leave the shell's programs unconfined now: no OS
+// sandbox (Windows, [sandbox] mode = off, a Linux with neither bwrap nor
+// Landlock), or Landlock in place below ABI 3, which cannot handle
+// truncate, so a program could still empty walletd's Tier-3 files.
+static b32 bypassunconfined(Engine *e)
+{
+    i32 sb = sandboxbackend(e);
+    return sb==SANDBOX_OFF || (sb==SANDBOX_LANDLOCK && sandboxllabi(sandboxprobe(e))<3);
+}
+
 // Why Bypass mode is refused now, or null. Bypass asks about nothing, so
 // only the OS sandbox around the shell's runs keeps a program the agent
 // starts out of the Tier-3 paths (walletd's keystore, state and socket),
@@ -7720,8 +7748,13 @@ static Str bypassrefusal(Engine *e, Arena *a)
                "(walletd is running or its socket is there), so the agent keeps asking "
                "and its programs stay confined.";
     }
-    if (sandboxbackend(e) != SANDBOX_OFF) {
+    if (!bypassunconfined(e)) {
         return {};
+    }
+    if (sandboxbackend(e) == SANDBOX_LANDLOCK) {
+        return "Bypass mode needs an OS sandbox that can block truncate around the shell's "
+               "programs, and this kernel's Landlock is older than ABI 3, so Bypass stays "
+               "off and the agent keeps asking.";
     }
     Str why = sandboxmode(e)==SBMODE_OFF ? Str("[sandbox] mode = off")
             : sandboxprobe(e)->why.len  ? sandboxprobe(e)->why
