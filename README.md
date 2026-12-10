@@ -47,7 +47,7 @@ parnote-walletd serve --network devnet --allow-devnet-https-over-tor \
 ```
 
 - **Config:** `~/.local/share/parnote/walletd/walletd.json`. **Socket:** `~/.local/share/parnote/run/walletd.sock`.
-- **Swap execution** also needs `solana_rpc` from two independent operators, plus `zephyr_wallet_rpc` and `zephyr_ephemeral_wallet_rpc`. Without them, telemetry, quotes and Prepare still work. The [walletd README][walletd] lists every key.
+- **Swap execution** also needs `solana_rpc` from two independent operators. The Zephyr side needs no external wallet process: walletd uses its embedded pure-Rust Zephyr wallet (`zephyr-rs`, backend `embedded-zephyr-rs`) whenever Zephyr Node A and Node B are configured. `zephyr_wallet_rpc` and `zephyr_ephemeral_wallet_rpc` are optional and select an operator-run `zephyr-wallet-rpc` backend instead; they must be set together. Without two `solana_rpc` operators, telemetry, quotes and Prepare still work. The [walletd README][walletd] lists every key.
 - **Prepare** stays off, with the reason shown, until walletd is connected and unlocked and Tor is `READY`. Intents expire after 120 seconds.
 - **Receipts** can be verified offline with `parnote-walletd verify-receipt FILE --pubkey HEX`.
 
