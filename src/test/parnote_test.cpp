@@ -903,10 +903,31 @@ static void test_parnote(Test *t)
         Guard g = newguard(os, a, "/w", "/h", {}, "", 0);
         expect(t, "parnote.datadir.guard",
                istr(a, guardpath(os, a, &g, "/h/pdata/walletd/x", 1).deny.data != 0), "1");
-        expect(t, "parnote.datadir.gui.none", istr(a, parnote_sockpresent_at(os, *a, "/h")), "0");
+        // The socket check itself (parnote_socks_present), which a Windows
+        // build of these tests runs too: there parnote_sockpresent_at asks
+        // for walletd's named pipe instead, tested below
+        expect(t, "parnote.datadir.gui.none", istr(a, parnote_socks_present(os, *a, "/h")), "0");
         os_mkdirs(os, *a, "/h/pdata/run");
         os_write(os, *a, "/h/pdata/run/walletd.sock", "");
-        expect(t, "parnote.datadir.gui.sock", istr(a, parnote_sockpresent_at(os, *a, "/h")), "1");
+        expect(t, "parnote.datadir.gui.sock", istr(a, parnote_socks_present(os, *a, "/h")), "1");
+        #if !defined(_WIN32)
+        expect(t, "parnote.datadir.gui.at", istr(a, parnote_sockpresent_at(os, *a, "/h")), "1");
+        #endif
+        // Windows' check (parnote_pipe_present): a pipe whose name is
+        // unknown (no user SID) counts as there, failing closed, even
+        // with no socket on disk; a known name answers by the pipe alone
+        {
+            Os *po = newos(a, 1 << 16);
+            os_mkdirs(po, *a, "/pipe");
+            expect(t, "parnote.pipe.gui.unknown", istr(a, parnote_pipe_present(po, *a)), "1");
+            addenv(po, a, "PROSPERO_TEST_WALLETD_PIPE=/pipe/parnote-walletd-S-1-5-21-7");
+            expect(t, "parnote.pipe.gui.none", istr(a, parnote_pipe_present(po, *a)), "0");
+            os_write(po, *a, "/pipe/parnote-walletd-S-1-5-21-7", "");
+            expect(t, "parnote.pipe.gui.there", istr(a, parnote_pipe_present(po, *a)), "1");
+            #if defined(_WIN32)
+            expect(t, "parnote.pipe.gui.at", istr(a, parnote_sockpresent_at(po, *a, "/h")), "1");
+            #endif
+        }
         // The engine watches the same path: its lock holds with no Studio
         Arena  ea = t->perm;
         CfgEnv v  = newcfgenv(&ea);

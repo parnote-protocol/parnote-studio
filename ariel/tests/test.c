@@ -368,9 +368,11 @@ static int checkcell(Script *sc, Tester *s, char *p)
             u32 want[16], got[16];
             int nw = 0;
             while (!expect(&p, '}')) {
-                if (nw < 16) want[nw++] = (u32)number(&p);
+                char *at = p;
+                u32 v = (u32)number(&p);
+                if (nw < 16) want[nw++] = v;
                 comma(&p);
-                if (!*p) return 0;
+                if (!*p || p == at) return 0;  // no progress: a bad line
             }
             iz ng = ariel_cluster(s->t, c, r, got, countof(got));
             if (!cell->width) ng = 0;
@@ -1017,7 +1019,9 @@ static void runline(Script *sc, Tester *s, char *p)
         } else {
             Out o = newout(buf, countof(buf));
             while (*p && *p!='\n') {
+                char *at = p;
                 u32 v = (u32)number(&p);
+                if (p == at) goto syntax;  // not a number: never a spin
                 if (text) {
                     outc(&o, (u8)v);
                 } else {
@@ -1363,10 +1367,22 @@ static void emojitest(char *path)
             u8  buf[128];
             Out o = newout(buf, countof(buf));
             int n = 0;
+            int bad = 0;
             while (*p) {
+                char *at = p;
                 oututf8(&o, readhex(&p));
+                if (p == at) {  // not a code point: no progress, so stop
+                    bad = 1;
+                    break;
+                }
                 n++;
                 skipws(&p);
+            }
+            if (bad) {
+                fprintf(stderr, "%s:%d: bad line: %s\n", path, line, start);
+                failures++;
+                p = e ? e+1 : p+strlen(p);
+                continue;
             }
             tinit(&s, 2, 10);
             tfeed(&s, buf, o.len, 0);

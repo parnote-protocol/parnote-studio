@@ -1,0 +1,6 @@
+# Every file is checked out byte for byte as committed, on every platform.
+# The build embeds assets (the seed prospero.ini, the help pages, the
+# skills) and the tests read their scripts and recordings as bytes, so an
+# end-of-line conversion (core.autocrlf, the default of Git for Windows)
+# changes the program and breaks or hangs its tests.
+* -text

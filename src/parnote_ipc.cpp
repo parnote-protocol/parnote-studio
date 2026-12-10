@@ -1003,17 +1003,10 @@ static b32 parnote_lock_want(ParnoteWalletd *w, b32 sock)
 
 // Whether any walletd socket is on disk (anything at a path): the
 // default data root's, or a PARNOTE_WALLETD_DATA_DIR's, normalized as the
-// guard and the engine normalize it (parnote_walletd_socks). On Windows,
-// whether walletd's named pipe exists (os_pipe_exists).
-static b32 parnote_sockpresent_at(Os *os, Arena scratch, Str home)
+// guard and the engine normalize it (parnote_walletd_socks). POSIX's
+// answer; a function of its own so every platform's tests run it.
+static b32 parnote_socks_present(Os *os, Arena scratch, Str home)
 {
-    #if defined(_WIN32)
-    // walletd's named pipe, listening or busy; an unknown name (no user
-    // SID) counts as there: the lock fails closed
-    (void)home;
-    Str pipe = os_walletd_pipe(os, &scratch);
-    return !pipe.len || os_pipe_exists(os, scratch, pipe);
-    #else
     Slice<Str> socks = parnote_walletd_socks(os, &scratch, home, 0);
     for (iz i = 0; i < socks.len; i++) {
         if (os_stat(os, scratch, socks[i]).type != STAT_MISSING) {
@@ -1021,6 +1014,27 @@ static b32 parnote_sockpresent_at(Os *os, Arena scratch, Str home)
         }
     }
     return 0;
+}
+
+// Whether walletd's named pipe exists, listening or busy
+// (os_pipe_exists); an unknown name (no user SID) counts as there: the
+// lock fails closed. Windows' answer, tested on every platform too.
+static b32 parnote_pipe_present(Os *os, Arena scratch)
+{
+    Str pipe = os_walletd_pipe(os, &scratch);
+    return !pipe.len || os_pipe_exists(os, scratch, pipe);
+}
+
+// Whether walletd is there by its endpoint: on POSIX a socket on disk
+// (parnote_socks_present), on Windows its named pipe
+// (parnote_pipe_present).
+static b32 parnote_sockpresent_at(Os *os, Arena scratch, Str home)
+{
+    #if defined(_WIN32)
+    (void)home;
+    return parnote_pipe_present(os, scratch);
+    #else
+    return parnote_socks_present(os, scratch, home);
     #endif
 }
 

@@ -480,6 +480,10 @@ static void testoverhead(ProcTest *p, Arena scratch)
     // the least, and a regression in the reaper's start as much as any.
     // Under emulation (another architecture's build, through Rosetta or
     // QEMU) it measures the emulator: PROSPERO_SELFTEST_NOBENCH there.
+    // A hosted CI runner (CI or GITHUB_ACTIONS set) is a shared virtual
+    // machine, where a spawn takes 20 to 50 ms on macOS: there the bound
+    // is 100 ms, which still catches a reaper that stalls, and the best
+    // run must still be a real, positive time.
     #if !defined(__OPTIMIZE__) || !defined(NDEBUG) || \
             defined(__SANITIZE_THREAD__) || defined(__SANITIZE_ADDRESS__)
     b32 measured = 0;
@@ -493,7 +497,14 @@ static void testoverhead(ProcTest *p, Arena scratch)
         say(os, rt.median>0 && rt.median<5000 ?
                 Str("reaper overhead: within the 5 ms target") :
                 Str("reaper overhead: past the 5 ms target"));
-        check(t, rt.best>0 && rt.best<10000, "spawn overhead under 10 ms, at best");
+        b32 ci = os_getenv(os, &scratch, "CI").len ||
+                 os_getenv(os, &scratch, "GITHUB_ACTIONS").len;
+        if (ci) {
+            check(t, rt.best>0 && rt.best<100000,
+                  "spawn overhead under 100 ms, at best (CI runner)");
+        } else {
+            check(t, rt.best>0 && rt.best<10000, "spawn overhead under 10 ms, at best");
+        }
     }
 }
 

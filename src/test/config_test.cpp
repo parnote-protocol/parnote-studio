@@ -269,6 +269,9 @@ static void testcfgseed(Test *t)
     expect(t, "seed.exists", istr(&a, c->user != 0), "1");
     expect(t, "seed.default", cfgdefaults(c).endpoint, "");
     expect(t, "seed.newline", istr(&a, cfgseed()[cfgseed().len-1]), "10");
+    // Embedded byte for byte as committed: a checkout that converts line
+    // endings (core.autocrlf without .gitattributes) would change it
+    expect(t, "seed.nocr", istr(&a, find(cfgseed(), "\r")), "-1");
     b32 inrole = 0;
     for (iz i = 0; i < c->user->lines.len; i++) {
         IniLine *l = &c->user->lines[i];
